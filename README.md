@@ -82,4 +82,3 @@ stream cùng lúc), không phải giới hạn "1 lúc 1 kênh" của Telegram.
   Google (không SLA) — nếu Google đổi format response, cần cập nhật đoạn
   parse JSON trong `_call_sync()`.
 - **ffmpeg trên Railway**: cần đảm bảo có sẵn trong image build.
-"# ReadAloud" 
