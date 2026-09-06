@@ -2,11 +2,10 @@
 """
 config.py — Cấu hình cho News Voice Bot.
 
-App này HOÀN TOÀN ĐỘC LẬP với "AI Voice Chat" và "RSS Feed Reader":
-- Không import code từ 2 project đó.
-- Không dùng chung server/Railway project/Redis instance.
-- Chỉ nói chuyện với RSS Feed Reader qua HTTP (X-API-Key), y hệt 1 client
-  bên ngoài bất kỳ nào cũng có thể gọi.
+App này HOÀN TOÀN ĐỘC LẬP — không phụ thuộc app RSS/feed nào cả. Bot chỉ
+lắng nghe tin nhắn mới xuất hiện trong chính channel/group Telegram đã
+/attach (bất kể tin đó tới từ đâu: tự tay đăng, hay hệ thống khác tự động
+đăng vào) rồi đọc to lên bằng TTS.
 
 Mọi giá trị đọc từ biến môi trường — không hardcode gì nhạy cảm ở đây.
 """
@@ -41,11 +40,6 @@ TELEGRAM_API_ID     = _env_int("TELEGRAM_API_ID", 0)
 TELEGRAM_API_HASH   = _env("TELEGRAM_API_HASH")
 TELEGRAM_SESSION    = _env("TELEGRAM_SESSION")          # string session (Telethon StringSession)
 
-# ── RSS Feed Reader (app khác, chỉ gọi qua HTTP) ───────────────────────────
-RSS_API_BASE_URL = _env("RSS_API_BASE_URL").rstrip("/")   # vd: https://your-rss-app.onrender.com
-RSS_API_KEY      = _env("RSS_API_KEY")                    # khớp APP_API_KEY bên RSS app
-RSS_FETCH_TIMEOUT_SEC = _env_int("RSS_FETCH_TIMEOUT_SEC", 20)
-
 # ── Redis (state riêng của app này — KHÔNG dùng chung Redis với 2 app kia) ──
 REDIS_URL = _env("REDIS_URL", "redis://localhost:6379/0")
 
@@ -68,13 +62,9 @@ TTS_SAMPLE_RATE = _env_int("TTS_SAMPLE_RATE", 24000)   # Gemini TTS trả PCM 24
 TTS_MAX_CHARS_PER_CALL = _env_int("TTS_MAX_CHARS_PER_CALL", 1800)
 
 # ── Hành vi đọc tin ──────────────────────────────────────────────────────
-# Bao nhiêu giây poll RSS app 1 lần để tìm bài mới cho từng kênh đang active.
-POLL_INTERVAL_SEC = _env_int("POLL_INTERVAL_SEC", 120)
-# Số bài tối đa giữ trong hàng đợi "chưa đọc" mỗi kênh (tránh phình vô hạn
-# nếu kênh có quá nhiều nguồn/tin — vượt ngưỡng thì bỏ bớt bài CŨ NHẤT).
+# Số tin tối đa giữ trong hàng đợi "chưa đọc" mỗi kênh (tránh phình vô hạn
+# nếu kênh có quá nhiều tin dồn — vượt ngưỡng thì bỏ bớt tin CŨ NHẤT).
 MAX_QUEUE_SIZE = _env_int("MAX_QUEUE_SIZE", 200)
-# Đọc nguyên văn desc/summary từ RSS — KHÔNG tóm tắt (quyết định của Zosh).
-SUMMARIZE_BEFORE_READ = _env_bool("SUMMARIZE_BEFORE_READ", False)
 
 # ── Vận hành đa kênh ────────────────────────────────────────────────────
 # "shared": 1 account Telethon duy nhất, join_as=channel khi phát vào channel.

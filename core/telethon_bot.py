@@ -9,15 +9,19 @@ bot quản lý channel khác) là admin nhắn tin RIÊNG (DM) cho chính tài k
 userbot để điều khiển, rồi userbot thao tác vào channel mục tiêu.
 
 Lệnh hỗ trợ (gõ trong DM tới userbot):
-  /attach <channel_username_hoặc_id> <feed_url>   — thêm 1 feed cho kênh
-  /detach <channel>                                — dừng & xoá kênh khỏi quản lý
-  /feeds  <channel>                                — xem danh sách feed đã gắn
-  /menu   <channel>                                — mở bảng điều khiển (nút bấm)
+  /attach <channel_username_hoặc_id>   — bắt đầu lắng nghe tin nhắn mới của kênh
+  /detach <channel>                     — dừng & xoá kênh khỏi quản lý
+  /menu   <channel>                     — mở bảng điều khiển (nút bấm)
 
 Toàn bộ thao tác play/pause/skip/stop/mode/list đều qua NÚT trong /menu để
 đỡ phải gõ lại channel mỗi lần — callback_data mang theo channel_id.
+
+Nguồn tin: bot KHÔNG tự đi lấy dữ liệu ở đâu cả — chỉ lắng nghe
+events.NewMessage() phát sinh trực tiếp trong channel/group đã /attach (bất
+kể tin đó do admin tự tay đăng hay 1 hệ thống khác tự động đăng vào), lấy
+text/caption của tin đó đẩy vào hàng đợi để đọc.
 """
-from telethon import TelegramClient, events, Button
+from telethon import TelegramClient, events, utils, Button
 
 from core.channel_manager import ChannelManager
 from logger import get_logger
@@ -45,9 +49,12 @@ def _parse_cb(data: bytes):
 
 async def _resolve_channel(client: TelegramClient, ref: str) -> int:
     """Chấp nhận @username, link t.me/xxx, hoặc numeric id — trả về channel_id
-    dạng Telethon dùng nội bộ (số âm cho channel/supergroup)."""
+    "marked" chuẩn của Telethon (vd channel/supergroup luôn dạng -100xxxxxxxxxx).
+    Dùng utils.get_peer_id thay vì tự tính tay để LUÔN khớp với event.chat_id
+    mà Telethon trả về khi có tin nhắn mới — nếu tự tính tay dễ sai lệch
+    tiền tố -100 riêng của channel/supergroup và không bao giờ khớp được."""
     entity = await client.get_entity(ref)
-    return entity.id if entity.id < 0 else -entity.id   # channel/supergroup luôn âm khi dùng với pytgcalls
+    return utils.get_peer_id(entity)
 
 
 def _menu_buttons(channel_id: int, mode: str, playback: str):
@@ -64,7 +71,7 @@ def _menu_buttons(channel_id: int, mode: str, playback: str):
     return [
         [play_pause_btn, Button.inline("⏭ Skip", _cb("skip", channel_id))],
         [mode_btn],
-        [Button.inline("📃 Danh sách bài chưa đọc", _cb("list", channel_id))],
+        [Button.inline("📃 Danh sách tin chưa đọc", _cb("list", channel_id))],
         [Button.inline("ℹ️ Status", _cb("status", channel_id)), Button.inline("⏹ Stop", _cb("stop", channel_id))],
     ]
 
@@ -76,33 +83,27 @@ def register_handlers(client: TelegramClient, channels: ChannelManager, admin_id
     def _is_admin(sender_id: int) -> bool:
         return not admin_ids or sender_id in admin_ids
 
-    async def _notify_factory(event):
-        async def _notify(text: str):
-            await event.respond(text)
-        return _notify
-
-    @client.on(events.NewMessage(pattern=r"^/attach\s+(\S+)\s+(\S+)$"))
+    @client.on(events.NewMessage(pattern=r"^/attach\s+(\S+)$"))
     async def _cmd_attach(event):
         if not _is_admin(event.sender_id):
             return
-        ref, feed_url = event.pattern_match.group(1), event.pattern_match.group(2)
+        ref = event.pattern_match.group(1)
         try:
             channel_id = await _resolve_channel(client, ref)
         except Exception as e:
             await event.respond(f"⚠️ Không tìm/resolve được kênh '{ref}': {e}")
             return
         engine = channels.get_or_create(channel_id, notify_cb=lambda t: event.respond(t))
-        feeds = await engine.state.get_feeds()
-        if feed_url in feeds:
-            await event.respond("ℹ️ Feed này đã gắn cho kênh rồi.")
-            return
-        feeds.append(feed_url)
-        await engine.state.set_feeds(feeds)
-        await event.respond(
-            f"✅ Đã gắn feed vào kênh {channel_id}.\n"
-            f"Tổng {len(feeds)} feed đang theo dõi cho kênh này.\n"
-            f"Dùng /menu {ref} để mở bảng điều khiển."
-        )
+        already = await engine.state.get_attached()
+        await engine.state.set_attached(True)
+        if already:
+            await event.respond(f"ℹ️ Kênh {channel_id} đã đang được lắng nghe rồi.")
+        else:
+            await event.respond(
+                f"✅ Đã gắn kênh {channel_id} — bot sẽ đọc tin ngay khi có tin nhắn MỚI "
+                f"xuất hiện trong kênh này (tin cũ có sẵn từ trước sẽ KHÔNG đọc lại).\n"
+                f"Dùng /menu {ref} để mở bảng điều khiển."
+            )
 
     @client.on(events.NewMessage(pattern=r"^/detach\s+(\S+)$"))
     async def _cmd_detach(event):
@@ -117,26 +118,6 @@ def register_handlers(client: TelegramClient, channels: ChannelManager, admin_id
         await channels.detach(channel_id)
         await event.respond(f"✅ Đã gỡ kênh {channel_id} khỏi quản lý (dừng đọc + rời voice chat).")
 
-    @client.on(events.NewMessage(pattern=r"^/feeds\s+(\S+)$"))
-    async def _cmd_feeds(event):
-        if not _is_admin(event.sender_id):
-            return
-        ref = event.pattern_match.group(1)
-        try:
-            channel_id = await _resolve_channel(client, ref)
-        except Exception as e:
-            await event.respond(f"⚠️ Không resolve được kênh: {e}")
-            return
-        engine = channels.get(channel_id)
-        if not engine:
-            await event.respond("⚠️ Kênh này chưa được /attach feed nào.")
-            return
-        feeds = await engine.state.get_feeds()
-        if not feeds:
-            await event.respond("(chưa có feed nào)")
-            return
-        await event.respond("📡 Feeds đang theo dõi:\n" + "\n".join(f"- {f}" for f in feeds))
-
     @client.on(events.NewMessage(pattern=r"^/menu\s+(\S+)$"))
     async def _cmd_menu(event):
         if not _is_admin(event.sender_id):
@@ -149,7 +130,7 @@ def register_handlers(client: TelegramClient, channels: ChannelManager, admin_id
             return
         engine = channels.get(channel_id)
         if not engine:
-            await event.respond("⚠️ Kênh này chưa được /attach feed nào — dùng /attach trước.")
+            await event.respond("⚠️ Kênh này chưa được /attach — dùng /attach trước.")
             return
         mode = await engine.state.get_mode()
         playback = await engine.state.get_playback()
@@ -190,16 +171,16 @@ def register_handlers(client: TelegramClient, channels: ChannelManager, admin_id
                 await event.answer("Hàng đợi trống.", alert=True)
                 return
             buttons = [
-                [Button.inline(f"🎧 {it.get('title', '(không tiêu đề)')[:60]}",
-                                _cb("pick", channel_id, it.get("guid", it.get("link", ""))))]
+                [Button.inline(f"🎧 {it.get('text', '(rỗng)')[:60]}",
+                                _cb("pick", channel_id, it.get("guid", "")))]
                 for it in items
             ]
-            await event.respond("📃 Chọn bài muốn nghe:", buttons=buttons)
+            await event.respond("📃 Chọn tin muốn nghe:", buttons=buttons)
             await event.answer()
             return
         elif action == "pick":
             ok = await engine.play_selected(extra)
-            msg = "🎧 Đang đọc bài đã chọn." if ok else "⚠️ Không tìm thấy bài (có thể đã bị đọc/xoá)."
+            msg = "🎧 Đang đọc tin đã chọn." if ok else "⚠️ Không tìm thấy tin (có thể đã bị đọc/xoá)."
         else:
             msg = f"⚠️ Action không hỗ trợ: {action}"
 
@@ -207,3 +188,24 @@ def register_handlers(client: TelegramClient, channels: ChannelManager, admin_id
         mode = await engine.state.get_mode()
         playback = await engine.state.get_playback()
         await event.respond(msg, buttons=_menu_buttons(channel_id, mode, playback))
+
+    # ── Lắng nghe tin nhắn MỚI trong channel/group đã /attach ───────────
+    # Handler KHÔNG dùng pattern (bắt mọi tin nhắn account nhìn thấy được),
+    # tự lọc: bỏ qua chat riêng (DM lệnh điều khiển ở trên đã xử lý riêng),
+    # chỉ xử lý nếu channel_id đang được quản lý (đã /attach).
+    @client.on(events.NewMessage())
+    async def _on_channel_message(event):
+        if event.is_private:
+            return
+        engine = channels.get(event.chat_id)
+        if not engine:
+            return
+        text = (event.raw_text or "").strip()
+        if not text:
+            # Tin không có text lẫn caption (vd chỉ có ảnh trơn, sticker,
+            # tin dịch vụ ghim/pin...) — bỏ qua theo đúng yêu cầu.
+            return
+        try:
+            await engine.handle_new_message(guid=str(event.message.id), text=text)
+        except Exception as e:
+            log.error(f"[{event.chat_id}] Lỗi xử lý tin nhắn mới: {e}")

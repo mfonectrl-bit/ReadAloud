@@ -2,8 +2,9 @@
 """
 main.py — Entrypoint của News Voice Bot.
 
-Chạy độc lập: `python main.py`. Không import bất kỳ thứ gì từ project
-"AI Voice Chat" hay "RSS Feed Reader" — chỉ nói chuyện với RSS app qua HTTP.
+Chạy độc lập: `python main.py`. Bot hoàn toàn thụ động với nguồn tin — không
+tự đi lấy dữ liệu ở đâu cả, chỉ lắng nghe tin nhắn mới trong channel/group
+Telegram đã /attach.
 """
 import asyncio
 import sys
@@ -13,7 +14,6 @@ from telethon.sessions import StringSession
 
 import config
 from core.channel_manager import ChannelManager
-from core.rss_client import RssClient
 from core.telethon_bot import register_handlers
 from core.tts import GeminiTTS
 from core.voice_manager import VoiceManager
@@ -30,10 +30,6 @@ def _check_config() -> bool:
         missing.append("TELEGRAM_API_HASH")
     if not config.TELEGRAM_SESSION:
         missing.append("TELEGRAM_SESSION (tạo bằng tools/generate_session.py)")
-    if not config.RSS_API_BASE_URL:
-        missing.append("RSS_API_BASE_URL")
-    if not config.RSS_API_KEY:
-        missing.append("RSS_API_KEY")
     if not config.GEMINI_API_KEYS:
         missing.append("GEMINI_API_KEYS (hoặc GEMINI_API_KEY)")
     if missing:
@@ -60,17 +56,16 @@ async def async_main() -> None:
     try:
         from core.state_store import StateStore
         store = StateStore()
-        rss = RssClient()
         tts = GeminiTTS()
         voice = VoiceManager(client)
         await voice.start()
 
-        channels = ChannelManager(store, rss, tts, voice)
+        channels = ChannelManager(store, tts, voice)
         register_handlers(client, channels, config.ADMIN_USER_IDS)
 
         restored = await channels.restore_from_state()
         log.info(f"Sẵn sàng — {restored} kênh khôi phục từ lần chạy trước. "
-                 f"DM cho account này với /attach <channel> <feed_url> để bắt đầu.")
+                 f"DM cho account này với /attach <channel> để bắt đầu.")
 
         await client.run_until_disconnected()
     finally:

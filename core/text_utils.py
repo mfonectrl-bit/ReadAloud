@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""core/text_utils.py — Làm sạch HTML từ RSS `desc` và chia đoạn văn bản dài
+"""core/text_utils.py — Làm sạch nội dung tin nhắn và chia đoạn văn bản dài
 trước khi đưa vào TTS (Gemini TTS giới hạn ký tự/lần gọi)."""
 import html
 import re
@@ -22,16 +22,11 @@ def strip_html(raw: str) -> str:
     return text.strip()
 
 
-def build_reading_text(title: str, desc: str, source: str = "") -> str:
-    """Ghép tiêu đề + nội dung thành 1 đoạn văn để đọc — đọc NGUYÊN VĂN từ
-    RSS, KHÔNG tóm tắt (quyết định của Zosh, xem PROJECT_STATE.md)."""
-    body = strip_html(desc)
-    parts = [title.strip()]
-    if source:
-        parts.append(f"Nguồn: {source}.")
-    if body:
-        parts.append(body)
-    return "\n".join(p for p in parts if p)
+def build_reading_text(text: str) -> str:
+    """Chuẩn hoá nội dung tin nhắn Telegram để đọc — đọc NGUYÊN VĂN, KHÔNG
+    tóm tắt (giữ nguyên quyết định cũ). strip_html để phòng trường hợp text
+    dán vào có lẫn thẻ HTML/entity, vô hại nếu text đã sạch sẵn."""
+    return strip_html(text or "").strip()
 
 
 def chunk_text(text: str, max_chars: int) -> list:

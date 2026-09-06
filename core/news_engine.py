@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """
 core/news_engine.py — Bộ não điều phối việc đọc tin cho 1 kênh:
-  - Poll RSS app định kỳ, đẩy bài mới vào hàng đợi (state_store).
+  - Nhận tin nhắn mới từ chính channel/group đã /attach (đẩy vào từ
+    telethon_bot.py mỗi khi có NewMessage), KHÔNG tự đi lấy dữ liệu ở đâu
+    cả — hoàn toàn bị động, đẩy vào hàng đợi (state_store).
   - 2 chế độ:
       "sequential": tự động đọc lần lượt hết hàng đợi, hết bài tự chuyển
                     bài kế (trigger qua VoiceManager.on_stream_end).
@@ -15,9 +17,8 @@ core/news_engine.py — Bộ não điều phối việc đọc tin cho 1 kênh:
 import asyncio
 from typing import Optional
 
-from config import POLL_INTERVAL_SEC, TTS_VOICE
+from config import TTS_VOICE
 from core.audio_convert import pcm_to_pytgcalls
-from core.rss_client import RssClient, RssClientError
 from core.state_store import StateStore
 from core.text_utils import build_reading_text
 from core.tts import GeminiTTS, TTSError
@@ -31,76 +32,41 @@ MODE_PICK = "pick"
 
 
 class NewsEngine:
-    def __init__(self, channel_id: int, store: StateStore, rss: RssClient,
+    def __init__(self, channel_id: int, store: StateStore,
                  tts: GeminiTTS, voice: VoiceManager, notify_cb=None):
         self.channel_id = channel_id
         self.store = store
         self.state = store.channel(channel_id)
-        self.rss = rss
         self.tts = tts
         self.voice = voice
         # notify_cb(text: str) -> gửi thông báo về control chat (DM admin) —
         # optional, để im lặng nếu không truyền (vd lúc test).
         self._notify = notify_cb or (lambda text: asyncio.sleep(0))
-        self._poll_task: Optional[asyncio.Task] = None
 
-    # ── Polling định kỳ tìm bài mới ────────────────────────────────────
-    def start_polling(self) -> None:
-        if self._poll_task and not self._poll_task.done():
-            return
-        self._poll_task = asyncio.create_task(self._poll_loop())
-
-    def stop_polling(self) -> None:
-        if self._poll_task:
-            self._poll_task.cancel()
-            self._poll_task = None
-
-    async def _poll_loop(self) -> None:
-        while True:
-            try:
-                await self.poll_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                log.error(f"[{self.channel_id}] Lỗi poll: {e}")
-            await asyncio.sleep(POLL_INTERVAL_SEC)
-
-    async def poll_once(self) -> int:
-        """Gọi RSS app cho từng feed đã /attach, đẩy bài mới vào hàng đợi.
-        Trả về tổng số bài mới tìm được lần này."""
-        feeds = await self.state.get_feeds()
-        if not feeds:
+    # ── Nhận tin nhắn mới từ channel/group đã attach ────────────────────
+    async def handle_new_message(self, guid: str, text: str) -> int:
+        """Gọi từ telethon_bot.py mỗi khi channel/group có tin nhắn mới.
+        Đẩy vào hàng đợi (dedup theo guid = message id), tự đọc luôn nếu
+        đang ở mode sequential + playback đang "playing" mà không có bài
+        nào đang phát dở. Trả về 1 nếu tin được thêm mới, 0 nếu trùng/bỏ qua."""
+        item = {"guid": guid, "text": text}
+        added = await self.state.queue_push_new_items([item])
+        if not added:
             return 0
-        total_new = 0
-        for feed_url in feeds:
-            try:
-                items = await self.rss.fetch_items(feed_url, history_limit=20, translate=True)
-            except RssClientError as e:
-                log.warning(f"[{self.channel_id}] Fetch feed lỗi ({feed_url}): {e}")
-                continue
-            added = await self.state.queue_push_new_items(items)
-            total_new += added
-        if total_new:
-            log.info(f"[{self.channel_id}] +{total_new} bài mới vào hàng đợi.")
-            mode = await self.state.get_mode()
-            playback = await self.state.get_playback()
-            # Mode sequential: nếu đang "playing" nhưng lỡ hết hàng đợi từ
-            # trước (đã tự dừng), có bài mới thì tự động phát tiếp luôn.
-            if mode == MODE_SEQUENTIAL and playback == "playing":
-                now_playing = await self.state.get_now_playing()
-                if not now_playing:
-                    await self.play_next_sequential()
-        return total_new
+        log.info(f"[{self.channel_id}] +1 tin mới vào hàng đợi.")
+        mode = await self.state.get_mode()
+        playback = await self.state.get_playback()
+        if mode == MODE_SEQUENTIAL and playback == "playing":
+            now_playing = await self.state.get_now_playing()
+            if not now_playing:
+                await self.play_next_sequential()
+        return added
 
-    # ── Phát 1 bài cụ thể (dùng chung cho cả 2 mode) ───────────────────
+    # ── Phát 1 tin cụ thể (dùng chung cho cả 2 mode) ────────────────────
     async def _speak_item(self, item: dict) -> None:
-        text = build_reading_text(
-            title=item.get("title", ""),
-            desc=item.get("desc", ""),
-            source=item.get("category", ""),
-        )
+        text = build_reading_text(item.get("text", ""))
         if not text:
-            log.warning(f"[{self.channel_id}] Bài rỗng, bỏ qua: {item.get('link')}")
+            log.warning(f"[{self.channel_id}] Tin rỗng, bỏ qua: {item.get('guid')}")
             return
         await self.state.set_now_playing(item)
         try:
@@ -108,8 +74,9 @@ class NewsEngine:
             pcm_48k = await pcm_to_pytgcalls(raw_pcm)
             await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
         except (TTSError, VoiceManagerError) as e:
-            log.error(f"[{self.channel_id}] Lỗi phát bài '{item.get('title')}': {e}")
-            await self._notify(f"⚠️ Lỗi khi đọc bài \"{item.get('title', '')[:60]}\": {e}")
+            preview = item.get("text", "")[:60]
+            log.error(f"[{self.channel_id}] Lỗi phát tin '{preview}': {e}")
+            await self._notify(f"⚠️ Lỗi khi đọc tin \"{preview}\": {e}")
             await self.state.set_now_playing(None)
             raise
 
@@ -207,8 +174,8 @@ class NewsEngine:
             f"📡 Kênh: {self.channel_id}",
             f"Chế độ: {mode_label}",
             f"Trạng thái: {playback}",
-            f"Hàng đợi: {qlen} bài chưa đọc",
+            f"Hàng đợi: {qlen} tin chưa đọc",
         ]
         if now_playing:
-            lines.append(f"Đang đọc: {now_playing.get('title', '')[:80]}")
+            lines.append(f"Đang đọc: {now_playing.get('text', '')[:80]}")
         return "\n".join(lines)

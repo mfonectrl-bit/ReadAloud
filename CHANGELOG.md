@@ -2,6 +2,107 @@
 
 ---
 
+## [0.2.0] — 2026-09-07 — Pivot kiến trúc: BỎ RSS, đọc trực tiếp tin nhắn Telegram
+
+### Lý do
+Hiểu sai yêu cầu gốc từ đầu (cả bản 0.1.0 lẫn lần review đầu của bản 0.1.1):
+tưởng bot cần lấy tin từ RSS feed (qua app RSS Feed Reader mà Zosh gửi làm
+MẪU tham khảo code). Thực tế **project này không liên quan gì tới RSS/feed
+tin tức nào cả** — yêu cầu đúng là: bot chỉ cần lắng nghe tin nhắn **mới**
+xuất hiện trong chính channel/group Telegram đã gắn (không quan tâm nguồn —
+tự tay đăng hay hệ thống khác tự động đăng vào), rồi đọc to lên. Xin lỗi vì
+suy diễn sai, đã sửa lại đúng theo giải thích lần 2 của Zosh.
+
+### Đã sửa — kiến trúc mới (event-driven, không polling)
+- **Xoá hẳn** `core/rss_client.py` và mọi biến `RSS_API_*`, `POLL_INTERVAL_SEC`.
+- `core/news_engine.py`: bỏ vòng lặp poll RSS, thay bằng `handle_new_message()`
+  — nhận trực tiếp tin nhắn mới, đẩy vào hàng đợi, đọc theo 2 chế độ y hệt
+  yêu cầu gốc (tuần tự / chọn bài).
+- `core/telethon_bot.py`:
+  - `/attach <channel>` giờ chỉ cần tên/link kênh, KHÔNG cần feed URL nữa.
+  - Bỏ hẳn lệnh `/feeds` (không còn khái niệm feed).
+  - Thêm handler `events.NewMessage()` toàn cục: có tin mới trong kênh đã
+    attach (có text hoặc caption ảnh/video — tin trơn không chữ thì bỏ qua,
+    theo đúng yêu cầu) → đẩy thẳng vào hàng đợi để đọc.
+  - **Tiện sửa luôn 1 lỗi phát hiện được trong lúc làm:** `_resolve_channel()`
+    tính channel_id bằng cách tự đảo dấu (`-entity.id`) — sai với
+    channel/supergroup (thiếu tiền tố `-100` theo đúng chuẩn Telethon), khiến
+    ID lưu lúc `/attach` không khớp với `event.chat_id` lúc có tin nhắn mới.
+    Đã đổi sang dùng `telethon.utils.get_peer_id()` (hàm chuẩn của thư viện)
+    để luôn khớp.
+- `core/state_store.py`: bỏ `get_feeds`/`set_feeds`, thay bằng cờ đơn giản
+  `attached` (đánh dấu kênh đang được lắng nghe, dùng để khôi phục sau
+  restart). Field item trong hàng đợi đổi từ `{title, desc, link, category}`
+  (kiểu RSS) sang `{guid, text}` (guid = Telegram message id).
+- `core/text_utils.py`: `build_reading_text()` giờ nhận thẳng nội dung tin
+  nhắn, bỏ khái niệm title/desc/nguồn riêng.
+- `core/channel_manager.py`, `main.py`: bỏ mọi tham chiếu `RssClient`.
+- `config.py`: bỏ luôn `SUMMARIZE_BEFORE_READ` — biến chết, đã kiểm tra
+  không được dùng ở bất kỳ đâu trong code kể cả bản RSS cũ.
+- `.env.example`, `README.md`: viết lại theo đúng kiến trúc mới, thêm lưu ý
+  bắt buộc: userbot phải đã JOIN sẵn channel/group muốn gắn (quyền Admin
+  "Manage Voice Chats" chỉ đủ để PHÁT âm thanh, không giúp NHẬN tin nhắn mới).
+
+### Giữ nguyên (đã đúng từ trước, không đụng)
+`core/voice_manager.py`, `core/audio_convert.py`, `core/tts.py`, cơ chế
+queue FIFO/dedup theo guid, 2 mode sequential/pick, toàn bộ nút bấm `/menu`.
+
+### Verify
+- `py_compile` toàn bộ `.py`: PASS.
+- Grep toàn bộ project xác nhận sạch hoàn toàn tham chiếu
+  `rss/RSS_API/POLL_INTERVAL/get_feeds/set_feeds/SUMMARIZE_BEFORE_READ/start_polling/stop_polling`.
+
+### 🔴 Rủi ro còn lại — CHƯA verify được (cần Zosh test thật trên Telegram)
+- Chưa test thật `events.NewMessage()` toàn cục có nhận đúng/đủ/kịp tin của
+  NHIỀU kênh cùng lúc khi traffic thật không.
+- Runtime thật của `pytgcalls` (`MediaStream`, `on_stream_end`...) vẫn CHƯA
+  verify được — kế thừa hạn chế đã ghi từ [0.1.1].
+- ffmpeg trên Railway build image — chưa xác nhận có sẵn.
+
+---
+
+## [0.1.1] — 2026-09-07 — Fix build failed trên Railway (requirements.txt sai package)
+
+### Lỗi
+Deploy Railway fail ở bước `pip install -r requirements.txt`:
+```
+ERROR: Could not find a version that satisfies the requirement pytgcalls==2.1.5
+ERROR: No matching distribution found for pytgcalls==2.1.5
+```
+
+### Nguyên nhân (đã verify)
+- `requirements.txt` dòng 2 pin `pytgcalls==2.1.5` — version này **không tồn tại**
+  trên PyPI cho package `pytgcalls`.
+- Package `pytgcalls` (không gạch nối) trên PyPI là project cũ của MarshalX,
+  ngừng phát triển từ 2023, cao nhất là `2.1.0` (bản ổn định, API
+  `GroupCallFactory` — khác hoàn toàn API code đang dùng) hoặc
+  `3.0.0.dev1`→`dev24` (thử nghiệm, dừng 01/2023).
+- API thực tế mà `core/voice_manager.py` đang dùng (`PyTgCalls`, `MediaStream`,
+  `on_stream_end`, `play`, `leave_call`, `pause_stream`, `resume_stream`) thuộc
+  về project đang được maintain bởi team Laky-64, publish trên PyPI dưới
+  **tên package khác: `py-tgcalls`** (có gạch nối, import vẫn là `pytgcalls`).
+
+### Đã sửa
+- `requirements.txt`: `pytgcalls==2.1.5` → `py-tgcalls==2.3.3` (bản ổn định
+  mới nhất tính đến 2026-09-07, yêu cầu Python ≥3.10 — khớp Python 3.13.15
+  Railway đang dùng).
+- Không đổi gì trong code Python — API code đang gọi khớp đúng `py-tgcalls` 2.3.x.
+
+### Verify
+- `py_compile` toàn bộ `.py` trong project: PASS.
+- Diff toàn bộ project so với bản trước: chỉ khác đúng 1 dòng
+  (`requirements.txt`).
+
+### 🔴 Rủi ro còn lại — CHƯA verify được (cần Zosh test thật trên Railway)
+- `py-tgcalls` cần build native (NTgCalls) theo OS/kiến trúc — có khả năng
+  phát sinh lỗi build khác (thiếu wheel cho manylinux cụ thể) ở bước cài đặt
+  tiếp theo. Nếu deploy lại vẫn fail, gửi log mới để xem tiếp.
+- Chưa verify runtime thật của `voice_manager.py` với `py-tgcalls` 2.3.3
+  (MediaStream, join_as, on_stream_end...) vì cần Telegram API credentials +
+  userbot thật + channel thật — kế thừa hạn chế đã ghi trong [0.1.0].
+
+---
+
 ## [0.1.0] — 2026-09-06 — MVP Phase 1: pipeline đầy đủ, chạy 1 tài khoản, N kênh song song
 
 ### Bối cảnh
