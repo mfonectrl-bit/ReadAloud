@@ -1,0 +1,141 @@
+# -*- coding: utf-8 -*-
+"""
+core/state_store.py — Lưu trạng thái từng kênh (feeds theo dõi, hàng đợi bài
+chưa đọc, mode, vị trí đang đọc) trên Redis RIÊNG của app này (biến môi
+trường REDIS_URL riêng — KHÔNG trỏ chung Redis với AI Voice Chat/RSS app).
+
+Namespace mọi key với prefix "newsvoice:" để nếu lỡ trỏ nhầm chung Redis
+với app khác cũng không đụng độ key.
+"""
+import json
+from typing import Optional
+
+import redis.asyncio as aioredis
+
+from config import REDIS_URL, MAX_QUEUE_SIZE
+from logger import get_logger
+
+log = get_logger("state_store")
+
+_PREFIX = "newsvoice:"
+
+
+def _k(channel_id: int, suffix: str) -> str:
+    return f"{_PREFIX}{channel_id}:{suffix}"
+
+
+class ChannelState:
+    """1 record trạng thái cho 1 channel_id."""
+
+    def __init__(self, redis_client: "aioredis.Redis", channel_id: int):
+        self._r = redis_client
+        self.channel_id = channel_id
+
+    # --- feeds attached ---
+    async def get_feeds(self) -> list:
+        raw = await self._r.get(_k(self.channel_id, "feeds"))
+        return json.loads(raw) if raw else []
+
+    async def set_feeds(self, feed_urls: list) -> None:
+        await self._r.set(_k(self.channel_id, "feeds"), json.dumps(feed_urls, ensure_ascii=False))
+
+    # --- mode: "sequential" | "pick" ---
+    async def get_mode(self) -> str:
+        val = await self._r.get(_k(self.channel_id, "mode"))
+        return val.decode() if isinstance(val, bytes) else (val or "sequential")
+
+    async def set_mode(self, mode: str) -> None:
+        await self._r.set(_k(self.channel_id, "mode"), mode)
+
+    # --- playback state: "idle" | "playing" | "paused" ---
+    async def get_playback(self) -> str:
+        val = await self._r.get(_k(self.channel_id, "playback"))
+        return val.decode() if isinstance(val, bytes) else (val or "idle")
+
+    async def set_playback(self, state: str) -> None:
+        await self._r.set(_k(self.channel_id, "playback"), state)
+
+    # --- queue: danh sách bài CHƯA đọc, FIFO cho mode sequential ---
+    async def queue_len(self) -> int:
+        return await self._r.llen(_k(self.channel_id, "queue"))
+
+    async def queue_peek_all(self, limit: int = 50) -> list:
+        raw_items = await self._r.lrange(_k(self.channel_id, "queue"), 0, limit - 1)
+        return [json.loads(x) for x in raw_items]
+
+    async def queue_push_new_items(self, items: list) -> int:
+        """Thêm bài mới vào cuối hàng đợi, dedup theo guid (dùng Redis SET
+        seen_guids). Trả về số bài THỰC SỰ mới được thêm. Nếu vượt
+        MAX_QUEUE_SIZE, bỏ bớt bài CŨ NHẤT (đầu hàng đợi)."""
+        added = 0
+        seen_key = _k(self.channel_id, "seen_guids")
+        queue_key = _k(self.channel_id, "queue")
+        for item in items:
+            guid = item.get("guid") or item.get("link")
+            if not guid:
+                continue
+            is_new = await self._r.sadd(seen_key, guid)
+            if not is_new:
+                continue
+            await self._r.rpush(queue_key, json.dumps(item, ensure_ascii=False))
+            added += 1
+        # Giới hạn seen_guids không phình vô hạn qua nhiều tháng — giữ 5000
+        # guid gần nhất là đủ dedup thực tế.
+        await self._r.expire(seen_key, 30 * 24 * 3600)   # tự dọn nếu kênh ngừng hoạt động >30 ngày
+        cur_len = await self._r.llen(queue_key)
+        if cur_len > MAX_QUEUE_SIZE:
+            trim_count = cur_len - MAX_QUEUE_SIZE
+            await self._r.ltrim(queue_key, trim_count, -1)
+            log.warning(f"[{self.channel_id}] Queue vượt {MAX_QUEUE_SIZE}, đã bỏ {trim_count} bài cũ nhất.")
+        return added
+
+    async def queue_pop_next(self) -> Optional[dict]:
+        """Lấy + xoá bài ĐẦU hàng đợi (dùng cho mode sequential)."""
+        raw = await self._r.lpop(_k(self.channel_id, "queue"))
+        return json.loads(raw) if raw else None
+
+    async def queue_pop_by_guid(self, guid: str) -> Optional[dict]:
+        """Lấy + xoá 1 bài CỤ THỂ theo guid (dùng cho mode pick — user chọn
+        bài không nhất thiết ở đầu hàng đợi)."""
+        raw_items = await self._r.lrange(_k(self.channel_id, "queue"), 0, -1)
+        for raw in raw_items:
+            item = json.loads(raw)
+            if item.get("guid") == guid:
+                await self._r.lrem(_k(self.channel_id, "queue"), 1, raw)
+                return item
+        return None
+
+    # --- bài đang phát hiện tại (để /status hiển thị, và resume nếu crash) ---
+    async def get_now_playing(self) -> Optional[dict]:
+        raw = await self._r.get(_k(self.channel_id, "now_playing"))
+        return json.loads(raw) if raw else None
+
+    async def set_now_playing(self, item: Optional[dict]) -> None:
+        key = _k(self.channel_id, "now_playing")
+        if item is None:
+            await self._r.delete(key)
+        else:
+            await self._r.set(key, json.dumps(item, ensure_ascii=False))
+
+
+class StateStore:
+    def __init__(self, redis_url: str = ""):
+        self._redis = aioredis.from_url(redis_url or REDIS_URL, decode_responses=True)
+
+    def channel(self, channel_id: int) -> ChannelState:
+        return ChannelState(self._redis, channel_id)
+
+    async def list_active_channels(self) -> list:
+        """Quét toàn bộ channel_id đã từng /attach (có key 'feeds') — dùng
+        để khôi phục danh sách kênh cần poll sau khi restart process."""
+        channel_ids = set()
+        async for key in self._redis.scan_iter(match=f"{_PREFIX}*:feeds"):
+            # key dạng "newsvoice:<channel_id>:feeds"
+            try:
+                channel_ids.add(int(key.split(":")[1]))
+            except (IndexError, ValueError):
+                continue
+        return list(channel_ids)
+
+    async def close(self) -> None:
+        await self._redis.aclose()

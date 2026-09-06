@@ -1,0 +1,4 @@
+telethon==1.36.0
+pytgcalls==2.1.5
+redis==5.0.4
+requests==2.32.3

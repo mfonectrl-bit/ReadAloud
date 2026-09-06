@@ -1,0 +1,41 @@
+# ROADMAP MASTER — News Voice Bot
+
+## Phase 1 — MVP, 1 account, N kênh của Zosh (code xong ở v0.1.0, CHƯA deploy)
+- [x] Pipeline đầy đủ: fetch → queue → TTS → audio → voice chat.
+- [x] 2 chế độ: đọc tuần tự / đọc bản tin được chọn.
+- [x] Điều khiển qua DM (nút bấm).
+- [x] Đa kênh song song trên 1 account (thiết kế + verify qua tài liệu).
+- [ ] 🔴 Setup Railway project riêng + Redis riêng + Gemini API key.
+- [ ] 🔴 Tạo Telethon session riêng (`tools/generate_session.py`), KHÔNG
+      dùng chung với AI Voice Chat.
+- [ ] 🔴 Test thật: `/attach` 1 kênh của Zosh, nghe thử cả 2 mode.
+- [ ] 🔴 Test concurrency thật: 2 kênh của Zosh cùng lúc, xác nhận đọc
+      song song không đá nhau (verify giả thuyết kiến trúc bằng thực tế).
+- [ ] 🔴 Verify ffmpeg có sẵn trên Railway build image.
+- [ ] 🔴 Đối chiếu API `pytgcalls` thật đang cài với code trong
+      `voice_manager.py`, sửa nếu version lệch.
+
+## Phase 2 — Multi-tenant "tự vận hành" (BYO session)
+- [ ] Luồng cho user khác tự tạo session riêng qua bot (không chỉ chạy tay
+      `generate_session.py` — cần UI/luồng OTP an toàn hơn nếu mở rộng cho
+      người ngoài).
+- [ ] `MODE_ACCOUNT=byo`: mỗi tenant 1 Telethon client riêng, quản lý N
+      client đồng thời trong 1 process (hoặc tách process/container riêng
+      mỗi tenant — cần quyết định khi tới phase này).
+- [ ] Mã hoá lưu trữ session string của user khác (KHÔNG lưu plaintext).
+- [ ] Cảnh báo rõ ràng cho user về rủi ro khi đưa session string cho bên
+      thứ 3 custody.
+
+## Phase 3 — Chế độ "dùng chung" mở cho kênh người khác
+- [ ] Onboarding flow: hướng dẫn chủ kênh cấp đúng quyền `manage_call`.
+- [ ] Giới hạn/gói dịch vụ nếu mở public (số kênh tối đa, tần suất đọc...).
+- [ ] Theo dõi chi phí TTS (tỷ lệ theo ký tự) nếu số lượng kênh/tin tăng.
+
+## Ý tưởng chưa quyết định, để đó
+- Tóm tắt bài trước khi đọc — HIỆN TẠI: không làm (Zosh quyết đọc nguyên
+  văn). Có thể xem lại nếu bài quá dài gây trải nghiệm mệt mỏi thật.
+- Lọc/ưu tiên tin theo mức độ quan trọng nếu 100+ nguồn đổ tin quá nhanh so
+  với tốc độ đọc — hiện MVP xử lý bằng `MAX_QUEUE_SIZE` (chỉ tự trim bài cũ
+  khi quá tải, chưa có ưu tiên thông minh).
+- Bot tự ngắt ngang đọc tin đang phát khi có tin "nóng" mới về hay xếp cuối
+  hàng đợi như bình thường — chưa quyết, hiện MVP xếp cuối hàng đợi.
