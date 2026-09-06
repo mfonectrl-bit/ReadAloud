@@ -1,4 +1,4 @@
-telethon==1.36.0
+telethon==1.44.0
 py-tgcalls==2.3.3
 redis==5.0.4
 requests==2.32.3
