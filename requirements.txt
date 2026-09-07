@@ -1,4 +1,8 @@
 telethon==1.43.2
-py-tgcalls==2.3.3
+py-tgcalls==3.0.0.dev2
+# Pin cứng ntgcalls (xem CHANGELOG [0.3.9]) — py-tgcalls==3.0.0.dev2 khai
+# báo dải mở "ntgcalls<4.0.0,>=3.0.0b2", tự lấy bản mới nhất mỗi lần build.
+# 3.0.0b4 là bản project "AI Voice Chat" đã verify chạy ổn định thật.
+ntgcalls==3.0.0b4
 redis==5.0.4
 requests==2.32.3

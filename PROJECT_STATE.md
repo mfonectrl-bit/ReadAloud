@@ -1,7 +1,14 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-07
-**Current version:** v0.3.8 (fix menu "Chọn tin muốn nghe" không có
+**Current version:** v0.3.9 (fix audio rè + crash nội bộ
+`AttributeError: 'int' object has no attribute 'chat_id'` — bug nằm
+trong `NTgCalls v2.2.5` bundled theo `py-tgcalls==2.3.3`; nâng lên
+`py-tgcalls==3.0.0.dev2` + pin `ntgcalls==3.0.0b4` — đúng bản project
+"AI Voice Chat" đã verify ổn định thật. Đã verify API
+play/pause/resume/MediaStream/GroupCallConfig giống hệt bản cũ, không
+cần sửa `voice_manager.py`. CHƯA verify nghe thật trên Railway. Xem
+CHANGELOG [0.3.9]. Kế thừa v0.3.8: fix menu "Chọn tin muốn nghe" không có
 nút quay lại menu chính — thêm nút "⬅️ Quay lại menu chính". Xem
 CHANGELOG [0.3.8]. Kế thừa v0.3.7: fix `TypeError` khi tạo `MediaStream`:
 `MediaStream.Audio` không tồn tại ở `py-tgcalls==2.3.3` nên

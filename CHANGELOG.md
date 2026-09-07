@@ -2,6 +2,46 @@
 
 ---
 
+## [0.3.9] — 2026-09-07 — Fix audio rè + crash nội bộ pytgcalls (nâng lên bản đã verify ổn định)
+
+### Bug (log thật)
+Sau khi phát được ~5 giây (`Đang phát (1799224 bytes PCM)`), lỗi nội bộ
+thư viện:
+```
+AttributeError: 'int' object has no attribute 'chat_id'
+  File ".../pytgcalls/mtproto/bridged_client.py", line 265, in chat_id
+  File ".../pytgcalls/mtproto/telethon_client.py", line 210, in on_update
+Unhandled exception on on_update
+```
+Kèm theo audio nghe toàn tiếng rè, không nghe được nội dung.
+
+### Nguyên nhân
+Bug nằm TRONG `NTgCalls v2.2.5` (bundled theo `py-tgcalls==2.3.3` đang
+pin) — không phải lỗi code của mình, exception xảy ra ngay trong hàm
+nội bộ `on_update`/`chat_id` của thư viện khi xử lý update mtproto giữa
+lúc đang stream, làm hỏng luôn pipeline audio đang phát → nghe rè.
+
+Đối chiếu với project "AI Voice Chat" (đã chạy ổn định thật trên
+Railway theo xác nhận trước đó): project đó dùng
+`py-tgcalls==3.0.0.dev2` + pin cứng `ntgcalls==3.0.0b4` — KHÔNG dùng
+`2.3.3`. Đã verify bằng cách cài đúng 2 bản này và soi API: chữ ký
+`play()`/`pause()`/`resume()`/`MediaStream`/`GroupCallConfig` **giống
+hệt** bản 2.3.3 đang dùng → nâng version an toàn, không cần sửa lại
+`voice_manager.py`.
+
+### Đã sửa (`requirements.txt`)
+```diff
+- py-tgcalls==2.3.3
++ py-tgcalls==3.0.0.dev2
++ ntgcalls==3.0.0b4
+```
+
+### Chưa verify được
+Không có Railway/voice chat thật trong sandbox để chạy full luồng
+phát audio và nghe thật. Cần deploy + nghe thử để xác nhận hết rè.
+
+---
+
 ## [0.3.8] — 2026-09-07 — Fix: menu "Chọn tin muốn nghe" không có nút quay lại
 
 ### Bug
