@@ -20,7 +20,16 @@ class ChannelManager:
         self.tts = tts
         self.voice = voice
         self._engines: Dict[int, NewsEngine] = {}
+        self._panel_refresh_cb = None
         self.voice.set_stream_end_callback(self._on_stream_end)
+
+    def set_panel_refresh_cb(self, cb) -> None:
+        """Gắn callback async(channel_id) dùng để tự edit lại panel /menu
+        đang mở — do core/telethon_bot.py cung cấp (cần bot_client + hàm
+        dựng nút, chỉ có ở đó). PHẢI gọi hàm này TRƯỚC khi bất kỳ NewsEngine
+        nào được tạo (get_or_create/restore_from_state) để engine nhận được
+        đúng callback — main.py đã đảm bảo đúng thứ tự này."""
+        self._panel_refresh_cb = cb
 
     async def _on_stream_end(self, channel_id: int) -> None:
         engine = self._engines.get(channel_id)
@@ -32,7 +41,8 @@ class ChannelManager:
     def get_or_create(self, channel_id: int, notify_cb=None) -> NewsEngine:
         engine = self._engines.get(channel_id)
         if not engine:
-            engine = NewsEngine(channel_id, self.store, self.tts, self.voice, notify_cb=notify_cb)
+            engine = NewsEngine(channel_id, self.store, self.tts, self.voice,
+                                 notify_cb=notify_cb, panel_refresh_cb=self._panel_refresh_cb)
             self._engines[channel_id] = engine
             log.info(f"[{channel_id}] NewsEngine mới được tạo (tổng {len(self._engines)} kênh đang active).")
         return engine

@@ -2,6 +2,66 @@
 
 ---
 
+## [0.3.11] — 2026-09-07 — Fix: im lặng khi hết hàng đợi + menu hiện tin cũ
+
+### Bối cảnh
+Bro gửi project cập nhật (`ReadAloud.zip`, đã lên tới [0.3.10] — có
+`.git`, coi đây là bản gốc mới nhất để làm tiếp) kèm log thật + ảnh chụp
+báo 2 hiện tượng.
+
+### Bug 1 — Có tin mới tới mà không tự đọc, phải vào bấm Resume tay
+**Log thật:** hết hàng đợi lúc `06:58:17` ("Hết hàng đợi — chờ bài
+mới"), 5 tin mới đến liên tục từ `07:00:47` → `07:08:03` không được đọc,
+đến `07:09:31` mới có tiếng trở lại (trùng thời điểm bro chắc đã thao
+tác menu).
+
+**Nguyên nhân:** `play_next_sequential()` (`core/news_engine.py`) khi
+hết hàng đợi tự ý `set_playback("idle")`. `handle_new_message()` (xử lý
+tin nhắn mới) chỉ tự đọc tiếp khi `playback == "playing"` — nên ngay khi
+hết hàng đợi, điều kiện này bị phá, tin mới tới sau đó không đủ điều
+kiện tự trigger đọc nữa. Trái với chính thông báo code đưa ra ngay dòng
+dưới ("sẽ tự đọc khi có tin mới").
+
+**Đã sửa:** bỏ dòng `set_playback("idle")` khi hết hàng đợi — chỉ xoá
+`now_playing`, GIỮ NGUYÊN `playback` (vẫn "playing" nếu đang ở chế độ
+đọc). `cmd_stop()` (bấm Stop tay) vẫn set "idle" riêng, không đổi hành
+vi này.
+
+### Bug 2 — Menu hiện "Đang đọc" là tin cũ, không cập nhật theo tin thật
+**Ảnh chụp:** panel `/menu` vẫn hiện tin từ lâu dù AI đã tự động đọc qua
+nhiều tin khác sau đó (không ai bấm nút gì trong lúc đó).
+
+**Nguyên nhân:** cơ chế cập nhật lại panel (`_refresh_menu_after`, thêm
+ở [0.3.10]) chỉ được gọi SAU khi có thao tác bấm nút (`play`/`resume`/
+`skip`/`pick`). Khi bot tự chuyển bài qua `on_stream_end` (hoàn toàn tự
+động, không qua nút bấm nào), không có bước nào đẩy cập nhật vào đúng
+message panel đang mở.
+
+**Đã sửa (4 file, đúng scope cho tính năng auto-refresh):**
+- `core/state_store.py`: thêm `get_panel()`/`set_panel(chat_id,
+  message_id)` — lưu vị trí message panel `/menu` đang mở gần nhất.
+- `core/news_engine.py`: `NewsEngine` nhận thêm `panel_refresh_cb`
+  (optional). Gọi callback này ngay trong `_speak_item()` mỗi khi 1 tin
+  BẮT ĐẦU phát (bao phủ CẢ đường tự động lẫn thủ công, vì mọi lượt phát
+  đều đi qua hàm này) và khi hết hàng đợi.
+- `core/channel_manager.py`: `ChannelManager` giữ 1
+  `panel_refresh_cb` dùng chung, truyền vào mỗi `NewsEngine` lúc tạo
+  (`set_panel_refresh_cb()`, gọi trước mọi lần tạo engine).
+- `core/telethon_bot.py`: định nghĩa callback thật (dùng
+  `bot_client.edit_message()` + `_menu_buttons()`, chỉ có sẵn ở file
+  này), gắn vào `channels` ngay đầu `register_handlers()`. `_cmd_menu`
+  lưu lại `(chat_id, message_id)` của panel vừa mở qua `set_panel()`.
+
+### Chưa verify được
+Chưa deploy thử thật để xác nhận cả 2 hành vi đúng như mong đợi trên
+Railway + Telegram thật (chỉ verify được qua đọc code + đối chiếu chặt
+với log/ảnh chụp bro gửi + `py_compile`). Đề nghị bro deploy, để bot tự
+đọc qua vài tin KHÔNG bấm nút gì, kiểm tra panel có tự cập nhật đúng tin
+đang đọc không; và thử để hàng đợi trống một lúc rồi gửi tin mới vào
+kênh, xem có tự đọc ngay không cần bấm Resume.
+
+---
+
 ## [0.3.10] — 2026-09-07 — Fix `QueryIdInvalidError`: callback "pick" block quá lâu, không nghe được audio
 
 ### Bug (log thật)

@@ -37,6 +37,15 @@
 - [ ] 🔴 Test thật v0.3.0: tạo `BOT_TOKEN` qua @BotFather, set biến Railway,
       xác nhận `/menu` (DM cho BOT, không phải userbot) hiện đúng nút bấm
       và bấm nút hoạt động (play/pause/skip/mode/list/pick).
+- [ ] 🔴 Deploy v0.3.11, xác nhận: (1) để hàng đợi trống 1 lúc rồi gửi tin
+      mới vào kênh — tự đọc ngay, KHÔNG cần bấm Resume tay; (2) để bot tự
+      đọc qua vài tin liên tiếp KHÔNG bấm nút gì — panel `/menu` tự cập
+      nhật đúng tin đang đọc theo thời gian thực (xem CHANGELOG [0.3.11]).
+- [ ] 🟡 Theo dõi `AttributeError: 'int' object has no attribute
+      'chat_id'` (log 2026-09-07) — nghi ngờ pin `ntgcalls==3.0.0b4` từ
+      [0.3.9] chưa thật sự được áp dụng trên image đang chạy (log in ra
+      "NTgCalls v2.2.5" thay vì bản đã pin). Chưa xử lý — ngoài scope
+      2 bug chính vừa fix ở [0.3.11], xem PROJECT_STATE.md.
 
 ## Phase 2 — Multi-tenant "tự vận hành" (BYO session)
 - [ ] Luồng cho user khác tự tạo session riêng qua bot (không chỉ chạy tay

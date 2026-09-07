@@ -119,6 +119,22 @@ class ChannelState:
         else:
             await self._r.set(key, json.dumps(item, ensure_ascii=False))
 
+    # --- panel: (chat_id, message_id) của bảng điều khiển /menu đang mở gần
+    # nhất — để NewsEngine tự edit cập nhật khi tin đang đọc đổi (kể cả khi
+    # đổi TỰ ĐỘNG, không ai bấm nút gì) ---
+    async def get_panel(self) -> Optional[tuple]:
+        raw = await self._r.get(_k(self.channel_id, "panel"))
+        if not raw:
+            return None
+        try:
+            chat_id_str, message_id_str = raw.split(":", 1)
+            return int(chat_id_str), int(message_id_str)
+        except ValueError:
+            return None
+
+    async def set_panel(self, chat_id: int, message_id: int) -> None:
+        await self._r.set(_k(self.channel_id, "panel"), f"{chat_id}:{message_id}")
+
 
 class StateStore:
     def __init__(self, redis_url: str = ""):

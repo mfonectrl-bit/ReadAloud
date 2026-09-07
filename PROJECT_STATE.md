@@ -1,7 +1,23 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-07
-**Current version:** v0.3.10 (fix `QueryIdInvalidError` — callback
+**Current version:** v0.3.11 (fix 2 bug từ log + ảnh chụp thật bro gửi:
+(1) hết hàng đợi tự ý hạ `playback` về "idle" khiến tin mới tới sau đó
+không tự đọc được nữa, phải bấm Resume tay; (2) menu `/menu` không tự
+cập nhật "Đang đọc" khi bot tự chuyển bài tự động — trước chỉ refresh
+được lúc có thao tác bấm nút. Thêm cơ chế `panel_refresh_cb` xuyên suốt
+`news_engine.py` → `channel_manager.py` → `telethon_bot.py` để panel
+luôn tự edit đúng tin đang đọc bất kể trigger tự động hay thủ công. Xem
+CHANGELOG [0.3.11]. CHƯA deploy thử để xác nhận — chờ log/phản hồi mới.
+⚠️ Lưu ý phụ: log lần này vẫn còn xuất hiện 1 lần
+`AttributeError: 'int' object has no attribute 'chat_id'` (bug đã ghi
+nhận và tưởng đã fix ở [0.3.9] bằng cách pin `ntgcalls==3.0.0b4`) —
+nhưng log in ra "powered by NTgCalls v2.2.5" chứ không phải `3.0.0b4`
+như đã pin, nghi ngờ image build chưa áp đúng pin này hoặc log đến từ
+lần chạy trước khi deploy [0.3.9]. KHÔNG phải nguyên nhân của Bug 1/2 vừa
+fix (chỉ xảy ra 1 lần, playback vẫn tiếp tục ngay sau đó) — cần theo dõi
+thêm, chưa xử lý trong bản này vì ngoài scope 2 bug bro yêu cầu.
+Kế thừa v0.3.10: fix `QueryIdInvalidError` — callback
 "pick" block tới ~2 phút (TTS bài dài) mới `answer()`, quá hạn Telegram
 → crash, không nghe được audio. Sửa: answer/edit ngay lập tức, chạy
 `play_selected()` ở background task. Xem CHANGELOG [0.3.10]. Kế thừa

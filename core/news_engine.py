@@ -33,7 +33,8 @@ MODE_PICK = "pick"
 
 class NewsEngine:
     def __init__(self, channel_id: int, store: StateStore,
-                 tts: GeminiTTS, voice: VoiceManager, notify_cb=None):
+                 tts: GeminiTTS, voice: VoiceManager, notify_cb=None,
+                 panel_refresh_cb=None):
         self.channel_id = channel_id
         self.store = store
         self.state = store.channel(channel_id)
@@ -42,6 +43,15 @@ class NewsEngine:
         # notify_cb(text: str) -> gửi thông báo về control chat (DM admin) —
         # optional, để im lặng nếu không truyền (vd lúc test).
         self._notify = notify_cb or (lambda text: asyncio.sleep(0))
+        # panel_refresh_cb(channel_id: int) -> tự cập nhật lại ĐÚNG message
+        # bảng điều khiển /menu đang mở (nếu có) với trạng thái/tin đang đọc
+        # MỚI NHẤT. Khác với notify_cb (gửi tin nhắn báo 1 lần) — cái này
+        # SỬA ĐÈ (edit) panel hiện có, và quan trọng là được gọi ở CẢ 2
+        # đường: thủ công (bấm nút) lẫn TỰ ĐỘNG (on_stream_end tự chuyển
+        # bài) — trước đây chỉ đường thủ công mới refresh được panel, nên
+        # nếu bot tự đọc nhiều tin liên tiếp mà không ai bấm nút gì, panel
+        # đứng yên hiện tin CŨ dù tin đang đọc thật đã đổi từ lâu.
+        self._refresh_panel = panel_refresh_cb or (lambda cid: asyncio.sleep(0))
 
     # ── Nhận tin nhắn mới từ channel/group đã attach ────────────────────
     async def handle_new_message(self, guid: str, text: str) -> int:
@@ -69,6 +79,7 @@ class NewsEngine:
             log.warning(f"[{self.channel_id}] Tin rỗng, bỏ qua: {item.get('guid')}")
             return
         await self.state.set_now_playing(item)
+        await self._refresh_panel(self.channel_id)
         try:
             raw_pcm = await self.tts.synthesize(text, voice=TTS_VOICE)
             pcm_48k = await pcm_to_pytgcalls(raw_pcm)
@@ -86,9 +97,15 @@ class NewsEngine:
         item = await self.state.queue_pop_next()
         if not item:
             await self.state.set_now_playing(None)
-            await self.state.set_playback("idle")
+            # KHÔNG set_playback("idle") ở đây — nếu đang "playing" thì phải
+            # GIỮ NGUYÊN "playing" (chỉ tạm hết bài để đọc, không phải user
+            # bấm Stop). Bug cũ: hạ về "idle" khiến handle_new_message()
+            # (điều kiện `playback == "playing"`) không tự đọc được tin mới
+            # tới sau đó nữa, phải vào menu bấm Resume tay mới đọc tiếp —
+            # trái với đúng thông báo bên dưới ("sẽ tự đọc khi có tin mới").
             log.info(f"[{self.channel_id}] Hết hàng đợi — chờ bài mới.")
             await self._notify("📭 Đã đọc hết tin trong hàng đợi — sẽ tự đọc tiếp khi có tin mới.")
+            await self._refresh_panel(self.channel_id)
             return False
         await self._speak_item(item)
         return True

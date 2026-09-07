@@ -109,6 +109,32 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
     def _is_admin(sender_id: int) -> bool:
         return not admin_ids or sender_id in admin_ids
 
+    async def _panel_refresh_cb(channel_id: int) -> None:
+        """Tự edit lại ĐÚNG message bảng điều khiển /menu đang mở (nếu có)
+        với trạng thái/tin đang đọc MỚI NHẤT — gọi từ NewsEngine ở CẢ 2
+        đường thủ công lẫn tự động (xem docstring panel_refresh_cb trong
+        core/news_engine.py). Im lặng bỏ qua nếu chưa từng /menu (chưa có
+        panel nào để refresh) hoặc panel đã bị xoá/không edit được nữa."""
+        engine = channels.get(channel_id)
+        if not engine:
+            return
+        panel = await engine.state.get_panel()
+        if not panel:
+            return
+        chat_id, message_id = panel
+        try:
+            mode = await engine.state.get_mode()
+            playback = await engine.state.get_playback()
+            status = await engine.cmd_status()
+            await bot_client.edit_message(chat_id, message_id, status,
+                                           buttons=_menu_buttons(channel_id, mode, playback))
+        except MessageNotModifiedError:
+            pass
+        except Exception as e:
+            log.warning(f"[{channel_id}] Không tự refresh được panel: {e}")
+
+    channels.set_panel_refresh_cb(_panel_refresh_cb)
+
     # ── user_client (userbot): /attach, /detach — cần userbot vì phải
     # resolve/join được channel/group, việc bot_client không làm được. ──
     @user_client.on(events.NewMessage(pattern=r"^/attach\s+(\S+)$"))
@@ -165,10 +191,11 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             return
         mode = await engine.state.get_mode()
         playback = await engine.state.get_playback()
-        await event.respond(
+        sent = await event.respond(
             f"🎙 Bảng điều khiển — kênh {channel_id}",
             buttons=_menu_buttons(channel_id, mode, playback),
         )
+        await engine.state.set_panel(event.chat_id, sent.id)
 
     async def _refresh_menu_after(event, engine, channel_id) -> None:
         """Cập nhật lại ĐÚNG message bảng điều khiển với trạng thái THẬT sau
