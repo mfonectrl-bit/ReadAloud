@@ -2,6 +2,43 @@
 
 ---
 
+## [0.3.2] — 2026-09-07 — Fix: TTS lỗi 404 toàn bộ key (sai tên model)
+
+### Bug
+Log Railway thật cho thấy **toàn bộ 56/56 Gemini API key** đều fail đọc tin
+cùng 1 lỗi:
+```
+HTTP 404: "models/gemini-2.5-flash-tts is not found for API version
+v1beta, or is not supported for generateContent."
+```
+`_cmd_callback` (nút Resume/Pick trong `/menu` — xác nhận nút BẤM ĐƯỢC,
+không còn bug ẩn của v0.3.0) crash theo, tin không đọc được.
+
+### Nguyên nhân
+Toàn bộ 56 key cùng fail 1 lỗi giống hệt → loại trừ nguyên nhân key
+(hết quota/sai key) → do path model trong URL sai. `config.py` default
+`TTS_MODEL = "gemini-2.5-flash-tts"` — tên này **không tồn tại** trên
+endpoint `v1beta/models/{model}:generateContent` của Gemini API. Theo
+tài liệu chính thức Google (ai.google.dev/gemini-api/docs/models), tên
+model đúng cho TTS 1 chiều (text→audio, không phải Live API) là
+`gemini-2.5-flash-preview-tts`.
+
+### Đã sửa (đúng scope: chỉ `config.py`, 1 dòng)
+```python
+TTS_MODEL = _env("TTS_MODEL", "gemini-2.5-flash-preview-tts")
+```
+
+⚠️ Nếu Railway đang set biến môi trường `TTS_MODEL` thủ công (override
+default trong code), phải sửa luôn giá trị đó trên Railway — sửa code
+không đủ trong trường hợp này.
+
+### Chưa verify được
+Chưa deploy thử thật để xác nhận hết lỗi 404 — chỉ verify được qua đối
+chiếu tài liệu chính thức Google + log lỗi thực tế khớp 100% với giả
+thuyết (path model sai). Đề nghị bro deploy và gửi log nếu vẫn lỗi.
+
+---
+
 ## [0.3.1] — 2026-09-07 — Fix: crash-loop khi deploy (FloodWaitError bot_client)
 
 ### Bug

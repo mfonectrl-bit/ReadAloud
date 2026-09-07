@@ -26,6 +26,12 @@
 - [ ] 🔴 Deploy v0.3.1, xác nhận hết crash-loop `FloodWaitError` khi
       restart container (xem CHANGELOG [0.3.1] + PROJECT_STATE) — nhớ set
       `BOT_SESSION` sau lần chạy đầu thành công.
+- [ ] 🔴 Deploy v0.3.2, xác nhận TTS hết lỗi 404 (sai tên model, xem
+      CHANGELOG [0.3.2]) — nhớ kiểm tra biến môi trường `TTS_MODEL` trên
+      Railway nếu có set thủ công.
+- [x] Xác nhận nút bấm `/menu` (`Button.inline` + callback) hoạt động
+      đúng qua log Railway thật (traceback `_cmd_callback` = callback đã
+      nhận được) — không còn nghi vấn "nút không hiện" nữa.
 - [ ] 🔴 Test thật v0.3.0: tạo `BOT_TOKEN` qua @BotFather, set biến Railway,
       xác nhận `/menu` (DM cho BOT, không phải userbot) hiện đúng nút bấm
       và bấm nút hoạt động (play/pause/skip/mode/list/pick).
