@@ -37,6 +37,7 @@ kể tin đó do admin tự tay đăng hay 1 hệ thống khác tự động đ�
 text/caption của tin đó đẩy vào hàng đợi để đọc.
 """
 from telethon import TelegramClient, events, utils, Button
+from telethon.errors import MessageNotModifiedError
 
 from core.channel_manager import ChannelManager
 from logger import get_logger
@@ -203,8 +204,11 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
                                 _cb("pick", channel_id, it.get("guid", "")))]
                 for it in items
             ]
-            await event.respond("📃 Chọn tin muốn nghe:", buttons=buttons)
             await event.answer()
+            try:
+                await event.edit("📃 Chọn tin muốn nghe:", buttons=buttons)
+            except MessageNotModifiedError:
+                pass
             return
         elif action == "pick":
             ok = await engine.play_selected(extra)
@@ -215,7 +219,15 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
         await event.answer()
         mode = await engine.state.get_mode()
         playback = await engine.state.get_playback()
-        await event.respond(msg, buttons=_menu_buttons(channel_id, mode, playback))
+        # event.edit (KHÔNG phải event.respond) để cập nhật ĐÚNG message
+        # bảng điều khiển hiện có — giữ 1 menu duy nhất trong đoạn chat,
+        # tránh mỗi lần bấm nút lại bắn ra 1 tin nhắn/menu mới bên dưới.
+        try:
+            await event.edit(msg, buttons=_menu_buttons(channel_id, mode, playback))
+        except MessageNotModifiedError:
+            # Nội dung + nút y hệt bản cũ (vd bấm Status 2 lần liên tiếp mà
+            # trạng thái chưa đổi) — Telegram từ chối edit no-op, bỏ qua.
+            pass
 
     # ── Lắng nghe tin nhắn MỚI trong channel/group đã /attach ───────────
     # Handler KHÔNG dùng pattern (bắt mọi tin nhắn account nhìn thấy được),

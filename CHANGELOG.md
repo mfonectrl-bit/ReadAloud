@@ -2,6 +2,35 @@
 
 ---
 
+## [0.3.3] — 2026-09-07 — Chính thức pin `telethon==1.43.2` vào requirements.txt
+
+### Bối cảnh
+Ở v0.3.1-0.3.2, `telethon==1.43.2` mới chỉ là **đề xuất** (bro báo đã tự
+sửa + deploy thành công ở môi trường Railway thật), nhưng file
+`requirements.txt` trong repo/zip làm việc của tao vẫn giữ nguyên
+`telethon==1.36.0` — không ghi đè theo đề xuất vì tôn trọng việc bro nói
+tự xử lý rồi. Hệ quả: file zip fix bro tải (`v0.3.2`) vẫn còn version cũ,
+lệch với bản bro đang chạy thật, dễ gây nhầm lẫn khi áp fix tiếp theo.
+
+### Đã sửa
+```diff
+- telethon==1.36.0
++ telethon==1.43.2
+```
+Từ nay file trong repo làm việc khớp đúng version cần thiết để fix
+`ImportError: cannot import name 'InputGroupCallSlug'` (xem CHANGELOG
+[trước, mục ImportError] — layer TL schema của 1.36.0 quá cũ, cần từ
+telethon có layer ≥202).
+
+### Chưa verify được
+Không có sandbox network để `pip install telethon==1.43.2` + import thử
+`voice_manager.py`/`telethon_bot.py`/`tools/generate_session.py` — chỉ
+dựa vào việc bro báo đã chạy thật thành công với version tương đương
+trên Railway. Nếu phát sinh lỗi import khác sau khi deploy bản này, gửi
+log để tao xem tiếp.
+
+---
+
 ## [0.3.2] — 2026-09-07 — Fix: TTS lỗi 404 toàn bộ key (sai tên model)
 
 ### Bug

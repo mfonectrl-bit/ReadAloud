@@ -26,9 +26,8 @@
 - [ ] 🔴 Deploy v0.3.1, xác nhận hết crash-loop `FloodWaitError` khi
       restart container (xem CHANGELOG [0.3.1] + PROJECT_STATE) — nhớ set
       `BOT_SESSION` sau lần chạy đầu thành công.
-- [ ] 🔴 Deploy v0.3.2, xác nhận TTS hết lỗi 404 (sai tên model, xem
-      CHANGELOG [0.3.2]) — nhớ kiểm tra biến môi trường `TTS_MODEL` trên
-      Railway nếu có set thủ công.
+- [x] Chính thức pin `telethon==1.43.2` vào `requirements.txt` (xem
+      CHANGELOG [0.3.3]) — trước đó chỉ là đề xuất, chưa ghi vào file.
 - [x] Xác nhận nút bấm `/menu` (`Button.inline` + callback) hoạt động
       đúng qua log Railway thật (traceback `_cmd_callback` = callback đã
       nhận được) — không còn nghi vấn "nút không hiện" nữa.

@@ -1,22 +1,17 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-07
-**Current version:** v0.3.2 (fix TTS 404 toàn bộ 56 key — sai tên model
-`gemini-2.5-flash-tts` → đúng `gemini-2.5-flash-preview-tts`; xem
-CHANGELOG [0.3.2]. CHƯA deploy thử để xác nhận hết hẳn — chờ log mới.
-Kế thừa v0.3.1: fix crash-loop `FloodWaitError` (persist `BOT_SESSION`).
-Xác nhận qua log thật: `/attach`, `/menu` và **nút bấm** (`_cmd_callback`)
-đều hoạt động tốt — bug "nút không hiện" nghi ngờ trước đó thực chất
-KHÔNG còn tồn tại (log có traceback `_cmd_callback` chứng minh callback
-nút đã nhận được). Kế thừa v0.3.0: tách 2 Telegram client — userbot +
-Bot API — để `/menu` hiện được nút bấm. Kế thừa fix crash `on_stream_end`
-ở v0.2.1 và pivot kiến trúc v0.2.0: BỎ RSS hoàn toàn, chuyển sang lắng
-nghe trực tiếp tin nhắn mới trong channel/group Telegram đã /attach —
-xem CHANGELOG [0.2.0] để rõ lý do và scope thay đổi.)
-
-⚠️ **Việc cần làm khi deploy v0.3.2:** nếu Railway có set `TTS_MODEL`
-thủ công qua biến môi trường (override default trong code), phải sửa
-giá trị đó luôn trên Railway thành `gemini-2.5-flash-preview-tts`.
+**Current version:** v0.3.3 (chính thức pin `telethon==1.43.2` vào
+`requirements.txt` trong repo làm việc — trước đó chỉ là đề xuất, chưa
+ghi vào file; xem CHANGELOG [0.3.3]. Kế thừa v0.3.2: fix TTS 404 toàn bộ
+56 key — sai tên model `gemini-2.5-flash-tts` → đúng
+`gemini-2.5-flash-preview-tts`. Kế thừa v0.3.1: fix crash-loop
+`FloodWaitError` (persist `BOT_SESSION`). Xác nhận qua log thật:
+`/attach`, `/menu` và **nút bấm** (`_cmd_callback`) đều hoạt động tốt.
+Kế thừa v0.3.0: tách 2 Telegram client — userbot + Bot API. Kế thừa fix
+crash `on_stream_end` ở v0.2.1 và pivot kiến trúc v0.2.0: BỎ RSS hoàn
+toàn, chuyển sang lắng nghe trực tiếp tin nhắn mới trong channel/group
+Telegram đã /attach.)
 **Độc lập:** App này KHÔNG tự đi lấy tin từ bất kỳ nguồn nào — không RSS,
 không gọi app ngoài nào cả. Nguồn tin DUY NHẤT là tin nhắn tự phát sinh
 trong chính channel/group đã gắn.
