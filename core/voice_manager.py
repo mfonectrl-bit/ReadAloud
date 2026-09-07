@@ -98,12 +98,7 @@ class VoiceManager:
             f.write(pcm_bytes)
         self._active_files[channel_id] = path
 
-        stream = MediaStream(
-            path,
-            audio_parameters=MediaStream.Audio.Parameters(
-                bitrate=48000,
-            ) if hasattr(MediaStream, "Audio") else None,
-        )
+        stream = MediaStream(path)
 
         try:
             # [VERIFY] Chữ ký play()/join_as có thể khác theo version pytgcalls

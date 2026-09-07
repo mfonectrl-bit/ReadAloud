@@ -1,7 +1,11 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-07
-**Current version:** v0.3.6 (fix build failed `python: command not
+**Current version:** v0.3.7 (fix `TypeError` khi tạo `MediaStream`:
+`MediaStream.Audio` không tồn tại ở `py-tgcalls==2.3.3` nên
+`audio_parameters=None` bị truyền sai kiểu; bỏ tự truyền, dùng default
+`AudioQuality.HIGH` (48000/stereo) — đúng khớp PCM đã convert. Xem
+CHANGELOG [0.3.7]. Kế thừa v0.3.6: fix build failed `python: command not
 found` — `nixpacks.toml` khai `nixPkgs = ["ffmpeg"]` đã ghi đè mất
 package python mặc định; sửa thành `["...", "ffmpeg"]` để nối thêm thay
 vì thay thế. Xem CHANGELOG [0.3.6]. Kế thừa v0.3.5: fix `voice_manager.py`: `pause()`/`resume()`

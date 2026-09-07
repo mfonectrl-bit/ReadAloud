@@ -2,6 +2,35 @@
 
 ---
 
+## [0.3.7] — 2026-09-07 — Fix `TypeError` khi tạo MediaStream (audio_parameters sai API)
+
+### Bug (log thật)
+```
+TypeError: Argument 'audio_parameters' has incorrect type. Expected
+AudioParameters or AudioQuality, got 'NoneType'
+File "core/voice_manager.py", line 101, in play_pcm
+    stream = MediaStream(...)
+```
+Build/ffmpeg/pause/resume/play đã fix ở v0.3.5-0.3.6 đều chạy tốt, TTS
+sinh PCM thành công (540046 bytes) — nhưng tạo `MediaStream` để phát
+thì crash ngay trước khi kịp vào voice chat.
+
+### Nguyên nhân
+Code cũ check `hasattr(MediaStream, "Audio")` để quyết định gọi
+`MediaStream.Audio.Parameters(bitrate=48000)` — nhưng `py-tgcalls==2.3.3`
+KHÔNG có thuộc tính `MediaStream.Audio` (đã verify bằng cách cài đúng
+bản pin và `dir(MediaStream)`), nên `hasattr` luôn `False` → code truyền
+`audio_parameters=None`, trong khi hàm yêu cầu kiểu `AudioParameters`
+hoặc `AudioQuality`, không nhận `None`.
+
+### Đã sửa (`core/voice_manager.py`)
+Bỏ hẳn việc tự truyền `audio_parameters`, để `MediaStream` dùng giá trị
+mặc định của bản pin: `AudioQuality.HIGH` = `(48000, 2)` — đã verify
+đúng khớp định dạng PCM 48kHz/stereo mà `audio_convert.py` convert sẵn,
+không cần chỉ định lại.
+
+---
+
 ## [0.3.6] — 2026-09-07 — Fix build failed: `python: command not found`
 
 ### Bug (log build Railway thật)
