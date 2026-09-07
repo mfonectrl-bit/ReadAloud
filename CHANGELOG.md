@@ -2,6 +2,20 @@
 
 ---
 
+## [0.3.8] — 2026-09-07 — Fix: menu "Chọn tin muốn nghe" không có nút quay lại
+
+### Bug
+Bấm "📃 Danh sách tin chưa đọc" → vào menu chọn bài → không có cách nào
+quay lại menu chính (play/pause/skip/...) ngoài gõ tay lại `/menu`.
+
+### Đã sửa (`core/telethon_bot.py`)
+- Thêm nút "⬅️ Quay lại menu chính" ở cuối danh sách chọn bài (action
+  `list`), gọi callback action mới `back`.
+- `back` dùng chung logic với `status` (chỉ hiện lại trạng thái +
+  render menu chính bình thường, không đổi state gì cả).
+
+---
+
 ## [0.3.7] — 2026-09-07 — Fix `TypeError` khi tạo MediaStream (audio_parameters sai API)
 
 ### Bug (log thật)

@@ -192,7 +192,7 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             msg = await engine.cmd_stop()
         elif action == "setmode":
             msg = await engine.cmd_set_mode(extra)
-        elif action == "status":
+        elif action == "status" or action == "back":
             msg = await engine.cmd_status()
         elif action == "list":
             items = await engine.state.queue_peek_all(limit=10)
@@ -204,6 +204,7 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
                                 _cb("pick", channel_id, it.get("guid", "")))]
                 for it in items
             ]
+            buttons.append([Button.inline("⬅️ Quay lại menu chính", _cb("back", channel_id))])
             await event.answer()
             try:
                 await event.edit("📃 Chọn tin muốn nghe:", buttons=buttons)

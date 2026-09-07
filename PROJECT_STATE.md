@@ -1,7 +1,9 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-07
-**Current version:** v0.3.7 (fix `TypeError` khi tạo `MediaStream`:
+**Current version:** v0.3.8 (fix menu "Chọn tin muốn nghe" không có
+nút quay lại menu chính — thêm nút "⬅️ Quay lại menu chính". Xem
+CHANGELOG [0.3.8]. Kế thừa v0.3.7: fix `TypeError` khi tạo `MediaStream`:
 `MediaStream.Audio` không tồn tại ở `py-tgcalls==2.3.3` nên
 `audio_parameters=None` bị truyền sai kiểu; bỏ tự truyền, dùng default
 `AudioQuality.HIGH` (48000/stereo) — đúng khớp PCM đã convert. Xem
