@@ -36,6 +36,8 @@ events.NewMessage() phát sinh trực tiếp trong channel/group đã /attach (b
 kể tin đó do admin tự tay đăng hay 1 hệ thống khác tự động đăng vào), lấy
 text/caption của tin đó đẩy vào hàng đợi để đọc.
 """
+import asyncio
+
 from telethon import TelegramClient, events, utils, Button
 from telethon.errors import MessageNotModifiedError
 
@@ -168,6 +170,15 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             buttons=_menu_buttons(channel_id, mode, playback),
         )
 
+    async def _run_pick_background(engine, guid: str) -> None:
+        try:
+            await engine.play_selected(guid)
+        except Exception:
+            # Lỗi cụ thể đã được _speak_item log + notify_cb báo qua DM rồi
+            # (xem core/news_engine.py) — ở đây chỉ cần chặn lại để asyncio
+            # không báo "Task exception was never retrieved" vô ích.
+            pass
+
     @bot_client.on(events.CallbackQuery(pattern=rf"^{_CB_PREFIX}:"))
     async def _cmd_callback(event):
         if not _is_admin(event.sender_id):
@@ -212,8 +223,28 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
                 pass
             return
         elif action == "pick":
-            ok = await engine.play_selected(extra)
-            msg = "🎧 Đang đọc tin đã chọn." if ok else "⚠️ Không tìm thấy tin (có thể đã bị đọc/xoá)."
+            item_exists = await engine.state.queue_peek_all(limit=1000)
+            guid_found = any(it.get("guid") == extra for it in item_exists)
+            if not guid_found:
+                await event.answer("⚠️ Không tìm thấy tin (có thể đã bị đọc/xoá).", alert=True)
+                return
+            # Answer + edit NGAY LẬP TỨC — KHÔNG await play_selected() ở đây.
+            # TTS + convert 1 bài có thể mất 1-2 phút (bài dài nhiều đoạn);
+            # nếu chờ xong mới answer(), callback query hết hạn phía Telegram
+            # (QueryIdInvalidError) → unhandled exception, menu kẹt, và về mặt
+            # trải nghiệm nút bấm "đứng hình" suốt thời gian đó. Chạy
+            # play_selected() ở background task, lỗi bên trong (nếu có) đã có
+            # notify_cb báo riêng qua DM (xem _speak_item trong news_engine.py).
+            asyncio.create_task(_run_pick_background(engine, extra))
+            msg = "🎧 Đang đọc tin đã chọn..."
+            await event.answer()
+            mode = await engine.state.get_mode()
+            playback = await engine.state.get_playback()
+            try:
+                await event.edit(msg, buttons=_menu_buttons(channel_id, mode, playback))
+            except MessageNotModifiedError:
+                pass
+            return
         else:
             msg = f"⚠️ Action không hỗ trợ: {action}"
 

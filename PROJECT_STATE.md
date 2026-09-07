@@ -1,7 +1,11 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-07
-**Current version:** v0.3.9 (fix audio rè + crash nội bộ
+**Current version:** v0.3.10 (fix `QueryIdInvalidError` — callback
+"pick" block tới ~2 phút (TTS bài dài) mới `answer()`, quá hạn Telegram
+→ crash, không nghe được audio. Sửa: answer/edit ngay lập tức, chạy
+`play_selected()` ở background task. Xem CHANGELOG [0.3.10]. Kế thừa
+v0.3.9: fix audio rè + crash nội bộ
 `AttributeError: 'int' object has no attribute 'chat_id'` — bug nằm
 trong `NTgCalls v2.2.5` bundled theo `py-tgcalls==2.3.3`; nâng lên
 `py-tgcalls==3.0.0.dev2` + pin `ntgcalls==3.0.0b4` — đúng bản project

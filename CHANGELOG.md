@@ -2,6 +2,43 @@
 
 ---
 
+## [0.3.10] — 2026-09-07 — Fix `QueryIdInvalidError`: callback "pick" block quá lâu, không nghe được audio
+
+### Bug (log thật)
+```
+telethon.errors.rpcerrorlist.QueryIdInvalidError: The query ID is invalid
+(caused by SetBotCallbackAnswerRequest)
+File "core/telethon_bot.py", line 220, in _cmd_callback
+    await event.answer()
+```
+Từ lúc bấm chọn bài đến lúc TTS xong mất **~2 phút** (bài dài 2 đoạn,
+5.3MB + 1.3MB PCM). `_cmd_callback` (nhánh `pick`) await
+`engine.play_selected()` chạy hết TTS + convert + bắt đầu play **rồi
+mới** gọi `event.answer()` — quá hạn callback query bên Telegram, bị từ
+chối → unhandled exception → không nghe được gì (đã đúng như phân tích
+giả thuyết trước đó, giờ có log xác nhận).
+
+### Đã sửa (`core/telethon_bot.py`)
+- `action == "pick"`: `event.answer()` + `event.edit()` (chuyển menu
+  sang "🎧 Đang đọc tin đã chọn...") chạy **NGAY LẬP TỨC**.
+- `engine.play_selected()` chạy trong `asyncio.create_task()` (không
+  block callback nữa) — lỗi bên trong (nếu có) vẫn được `_speak_item`
+  log + báo qua DM như cũ (`notify_cb`), thêm wrapper
+  `_run_pick_background()` chặn exception để tránh cảnh báo thừa
+  "Task exception was never retrieved".
+- Thêm bước kiểm tra guid còn tồn tại trong hàng đợi TRƯỚC khi tách
+  task (dùng `queue_peek_all`, không pop) để vẫn báo được ngay
+  "Không tìm thấy tin" nếu bài đã bị đọc/xoá — không phải đợi task chạy
+  xong mới biết.
+
+### Chưa verify được
+Không có Railway/Telegram thật trong sandbox. Cần deploy + bấm chọn 1
+bài dài (test đúng trường hợp TTS lâu) để xác nhận: (1) menu chuyển
+trạng thái ngay khi bấm, không còn đứng hình; (2) audio phát ra được
+sau khi TTS xong ở background.
+
+---
+
 ## [0.3.9] — 2026-09-07 — Fix audio rè + crash nội bộ pytgcalls (nâng lên bản đã verify ổn định)
 
 ### Bug (log thật)
