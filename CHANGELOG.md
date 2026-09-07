@@ -2,6 +2,47 @@
 
 ---
 
+## [0.2.1] — 2026-09-07 — Fix crash loop: `on_stream_end` không tồn tại ở pytgcalls 2.3.3
+
+### Bug
+Deploy Railway crash-loop liên tục (log `logs_1788739041163.log`, restart
+mỗi ~3s):
+```
+File "core/voice_manager.py", line 59, in start
+    @self._app.on_stream_end()
+AttributeError: 'PyTgCalls' object has no attribute 'on_stream_end'
+```
+
+### Nguyên nhân
+`requirements.txt` pin `py-tgcalls==2.3.3`. Đã tải đúng wheel bản này về
+kiểm tra source thật (không đoán): class `PyTgCalls` ở bản 2.3.3 chỉ có
+decorator `on_update(filters=None)`, KHÔNG có `on_stream_end()`. Sự kiện
+hết bài phải bắt bằng `on_update(filters.stream_end())` với type
+`StreamEnded` (`pytgcalls/filters.py`).
+
+### Đã sửa
+- `core/voice_manager.py`:
+  - Import thêm `filters as pytgcalls_filters` từ `pytgcalls`.
+  - Đổi `@self._app.on_stream_end()` → `@self._app.on_update(pytgcalls_filters.stream_end())`.
+  - Logic bên trong handler giữ nguyên 100% (`update.chat_id` vẫn đúng vì
+    `StreamEnded` kế thừa `Update(chat_id)`).
+- Không đổi version `py-tgcalls`, không đổi file nào khác.
+
+### Verify
+- `py_compile` + `pyflakes` PASS, diff scope: đúng 2 dòng thay đổi, đúng 1
+  file.
+- Cài thật `py-tgcalls==2.3.3` trong sandbox (không đoán API qua tài liệu):
+  xác nhận `hasattr(PyTgCalls, 'on_update') == True`,
+  `hasattr(PyTgCalls, 'on_stream_end') == False` (khớp đúng lỗi trong log),
+  `filters.stream_end()` khởi tạo thành công.
+- ⚠️ CHƯA verify được `VoiceManager.start()` chạy trót lọt end-to-end
+  trong sandbox do vướng 1 vấn đề khác (xem PROJECT_STATE.md — mục
+  `voice_manager.py`, phần cảnh báo `InputGroupCallSlug`). Vấn đề này KHÔNG
+  xuất hiện trong log Railway thật đang có, nên KHÔNG sửa trong bản này —
+  chỉ ghi nhận để theo dõi ở lần deploy tiếp theo.
+
+---
+
 ## [0.2.0] — 2026-09-07 — Pivot kiến trúc: BỎ RSS, đọc trực tiếp tin nhắn Telegram
 
 ### Lý do

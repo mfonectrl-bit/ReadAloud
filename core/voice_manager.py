@@ -27,7 +27,7 @@ import os
 import tempfile
 from typing import Callable, Optional
 
-from pytgcalls import PyTgCalls
+from pytgcalls import PyTgCalls, filters as pytgcalls_filters
 from pytgcalls.types import MediaStream
 
 from logger import get_logger
@@ -56,7 +56,7 @@ class VoiceManager:
         if self._started:
             return
 
-        @self._app.on_stream_end()
+        @self._app.on_update(pytgcalls_filters.stream_end())
         async def _handle_stream_end(_client, update):
             channel_id = update.chat_id
             self._cleanup_temp_file(channel_id)

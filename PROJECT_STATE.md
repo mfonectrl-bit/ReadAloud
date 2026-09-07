@@ -1,7 +1,8 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-07
-**Current version:** v0.2.0 (pivot kiến trúc: BỎ RSS hoàn toàn, chuyển sang
+**Current version:** v0.2.1 (fix crash `on_stream_end` — xem CHANGELOG
+[0.2.1]. Kế thừa pivot kiến trúc v0.2.0: BỎ RSS hoàn toàn, chuyển sang
 lắng nghe trực tiếp tin nhắn mới trong channel/group Telegram đã /attach —
 xem CHANGELOG [0.2.0] để rõ lý do và scope thay đổi. CHƯA test thật trên
 Telegram/Railway sau pivot này.)
@@ -32,7 +33,25 @@ retest lại phần này sau pivot vì không đụng tới các file này:**
   thư viện vào đúng 1 file để dễ sửa nếu lệch.
   ⚠️ 2026-09-07: `requirements.txt` đã đổi từ `pytgcalls==2.1.5` (sai, không
   tồn tại) sang `py-tgcalls==2.3.3` (đúng package đang maintain, khớp API
-  code đang dùng). Build pip lỗi đã fix, nhưng CHƯA verify runtime thật.
+  code đang dùng). Build pip lỗi đã fix.
+  🔴 v0.2.1: Đã fix crash `AttributeError: 'PyTgCalls' object has no
+  attribute 'on_stream_end'` (log Railway thật 2026-09-06, crash-loop liên
+  tục) — xem CHANGELOG [0.2.1]. Verify được: cài đúng `py-tgcalls==2.3.3`
+  thật trong sandbox, xác nhận class không có `on_stream_end` (đúng khớp
+  log), có `on_update` + `filters.stream_end()`, và filter object khởi tạo
+  thành công. CHƯA verify được `vm.start()` chạy trót lọt end-to-end trong
+  sandbox vì vướng 1 vấn đề KHÁC, CHƯA XÁC NHẬN có xảy ra trên Railway hay
+  không: khi dựng `PyTgCalls(TelegramClient)` thật với đúng bản `telethon
+  ==1.36.0` đang pin, sandbox báo `ImportError: cannot import name
+  'InputGroupCallSlug' from 'telethon.tl.types'` (type này chỉ có ở bản
+  telethon mới hỗ trợ conference-call link — 1.36.0 chưa có). ⚠️ Log Railway
+  thật (2026-09-06) lại cho thấy `PyTgCalls(client)` KHÔNG hề lỗi ở bước
+  này (crash luôn xảy ra ở dòng `on_stream_end()` sau đó) — tức môi trường
+  Railway thật có vẻ KHÔNG gặp lỗi này, mâu thuẫn với test sandbox. CHƯA rõ
+  nguyên nhân chênh lệch (khác resolve dependency? cache build?). KHÔNG tự
+  sửa gì thêm ở đây (ngoài scope lần fix này) — chỉ theo dõi: nếu sau khi
+  deploy bản v0.2.1 mà log Railway xuất hiện lỗi `InputGroupCallSlug`, quay
+  lại xử lý (khả năng phải nâng version `telethon`).
 - `tts.py` — gọi Gemini TTS thật (model đang preview, response format có
   thể lệch nhẹ so với tài liệu Google đã tra cứu lúc viết code).
 - `telethon_bot.py` — luồng DM + nút bấm + **listener tin nhắn mới

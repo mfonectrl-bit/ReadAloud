@@ -12,8 +12,17 @@
 - [ ] 🔴 Test concurrency thật: 2 kênh của Zosh cùng lúc, xác nhận đọc
       song song không đá nhau (verify giả thuyết kiến trúc bằng thực tế).
 - [ ] 🔴 Verify ffmpeg có sẵn trên Railway build image.
-- [ ] 🔴 Đối chiếu API `pytgcalls` thật đang cài với code trong
-      `voice_manager.py`, sửa nếu version lệch.
+- [x] Đối chiếu API `pytgcalls` thật đang cài với code trong
+      `voice_manager.py`, sửa nếu version lệch — đã fix `on_stream_end` →
+      `on_update(filters.stream_end())` ở v0.2.1 (crash-loop trên Railway).
+- [ ] 🔴 Theo dõi log Railway sau khi deploy v0.2.1: xác nhận không xuất
+      hiện lỗi `ImportError: InputGroupCallSlug` (nghi vấn xung đột
+      `telethon==1.36.0` × `py-tgcalls==2.3.3`, phát hiện trong sandbox khi
+      verify fix trên — CHƯA thấy trong log Railway thật nên chưa sửa, xem
+      PROJECT_STATE.md).
+- [ ] 🔴 Test thật: bot join voice chat + phát audio + tự chuyển bài qua
+      `on_stream_end` callback sau khi fix v0.2.1 (chưa có lần chạy thành
+      công nào từ trước tới giờ).
 
 ## Phase 2 — Multi-tenant "tự vận hành" (BYO session)
 - [ ] Luồng cho user khác tự tạo session riêng qua bot (không chỉ chạy tay
