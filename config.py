@@ -40,6 +40,15 @@ TELEGRAM_API_ID     = _env_int("TELEGRAM_API_ID", 0)
 TELEGRAM_API_HASH   = _env("TELEGRAM_API_HASH")
 TELEGRAM_SESSION    = _env("TELEGRAM_SESSION")          # string session (Telethon StringSession)
 
+# ── Bot điều khiển (Bot API, tạo qua @BotFather) ───────────────────────────
+# Bắt buộc riêng cho bảng /menu bấm nút: Telegram CHỈ cho phép tài khoản Bot
+# API gửi được nút (inline keyboard) — tài khoản userbot thường (Telethon
+# session ở trên) gửi nút sẽ bị server Telegram âm thầm bỏ qua, không hiện
+# gì cả. Bot này KHÔNG cần join channel/group nào, chỉ lo phần gửi /menu +
+# nhận callback nút bấm; việc join voice chat + nghe tin nhắn mới vẫn do
+# userbot (TELEGRAM_SESSION) đảm nhiệm như cũ.
+BOT_TOKEN = _env("BOT_TOKEN")
+
 # ── Redis (state riêng của app này — KHÔNG dùng chung Redis với 2 app kia) ──
 REDIS_URL = _env("REDIS_URL", "redis://localhost:6379/0")
 

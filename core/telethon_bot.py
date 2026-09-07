@@ -1,20 +1,35 @@
 # -*- coding: utf-8 -*-
 """
-core/telethon_bot.py — Điều khiển bot qua DM tới chính account userbot.
+core/telethon_bot.py — Điều khiển bot qua DM tới 2 tài khoản khác nhau.
 
 Vì sao điều khiển qua DM chứ không gõ lệnh thẳng trong channel: channel là
 kênh broadcast 1 chiều, chỉ admin đăng bài được và Telegram không cho phép
 "thành viên" gõ lệnh vào channel như group thường. Cách chuẩn (giống hầu hết
-bot quản lý channel khác) là admin nhắn tin RIÊNG (DM) cho chính tài khoản
-userbot để điều khiển, rồi userbot thao tác vào channel mục tiêu.
+bot quản lý channel khác) là admin nhắn tin RIÊNG (DM) cho tài khoản điều
+khiển, rồi userbot thao tác vào channel mục tiêu.
 
-Lệnh hỗ trợ (gõ trong DM tới userbot):
-  /attach <channel_username_hoặc_id>   — bắt đầu lắng nghe tin nhắn mới của kênh
-  /detach <channel>                     — dừng & xoá kênh khỏi quản lý
-  /menu   <channel>                     — mở bảng điều khiển (nút bấm)
+⚠️ VÌ SAO CẦN 2 CLIENT (user_client + bot_client), KHÔNG GỘP CHUNG 1:
+Telegram chỉ cho tài khoản Bot API (đăng nhập bằng bot_token, tạo qua
+@BotFather) gửi được nút (inline keyboard). Tài khoản userbot thường
+(Telethon session, dùng số điện thoại) gửi nút sẽ bị SERVER Telegram âm
+thầm bỏ qua — tin nhắn vẫn gửi được nhưng nút không hiện, không phải bug
+code. Do đó tách:
+  - user_client (userbot, số điện thoại): /attach, /detach, và lắng nghe
+    tin nhắn mới trong channel/group (bot API không join được channel).
+  - bot_client (Bot API, BOT_TOKEN): /menu (gửi kèm nút) + nhận callback
+    khi bấm nút. Admin phải DM RIÊNG cho bot này (không phải userbot) để
+    dùng /menu — và phải /start bot ít nhất 1 lần trước (yêu cầu chung của
+    Bot API: bot không tự nhắn trước cho người lạ được).
+
+Lệnh hỗ trợ:
+  /attach <channel_username_hoặc_id>   — DM cho USERBOT, bắt đầu lắng nghe
+  /detach <channel>                     — DM cho USERBOT, dừng & xoá kênh
+  /menu   <channel>                     — DM cho BOT, mở bảng điều khiển
 
 Toàn bộ thao tác play/pause/skip/stop/mode/list đều qua NÚT trong /menu để
-đỡ phải gõ lại channel mỗi lần — callback_data mang theo channel_id.
+đỡ phải gõ lại channel mỗi lần — callback_data mang theo channel_id. Các
+thao tác này KHÔNG đụng gì tới Telegram client cụ thể nào (xem
+core/news_engine.py) nên chạy đúng y hệt dù nhận callback từ bot_client.
 
 Nguồn tin: bot KHÔNG tự đi lấy dữ liệu ở đâu cả — chỉ lắng nghe
 events.NewMessage() phát sinh trực tiếp trong channel/group đã /attach (bất
@@ -47,13 +62,18 @@ def _parse_cb(data: bytes):
     return action, channel_id, extra
 
 
-async def _resolve_channel(client: TelegramClient, ref: str) -> int:
+async def _resolve_channel(user_client: TelegramClient, ref: str) -> int:
     """Chấp nhận @username, link t.me/xxx, hoặc numeric id — trả về channel_id
     "marked" chuẩn của Telethon (vd channel/supergroup luôn dạng -100xxxxxxxxxx).
     Dùng utils.get_peer_id thay vì tự tính tay để LUÔN khớp với event.chat_id
     mà Telethon trả về khi có tin nhắn mới — nếu tự tính tay dễ sai lệch
-    tiền tố -100 riêng của channel/supergroup và không bao giờ khớp được."""
-    entity = await client.get_entity(ref)
+    tiền tố -100 riêng của channel/supergroup và không bao giờ khớp được.
+
+    LUÔN dùng user_client (userbot) để resolve, kể cả khi gọi từ handler của
+    bot_client (/menu) — vì channel/group thường ở chế độ private, chỉ
+    userbot (đã join) mới có đủ thông tin peer để resolve; bot_client
+    (chưa từng join) sẽ không resolve được."""
+    entity = await user_client.get_entity(ref)
     return utils.get_peer_id(entity)
 
 
@@ -76,20 +96,25 @@ def _menu_buttons(channel_id: int, mode: str, playback: str):
     ]
 
 
-def register_handlers(client: TelegramClient, channels: ChannelManager, admin_ids: set) -> None:
-    """Đăng ký toàn bộ event handler. admin_ids: set user_id được phép điều
-    khiển (rỗng = cho phép chính chủ tài khoản — self-chat — điều khiển)."""
+def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
+                       channels: ChannelManager, admin_ids: set) -> None:
+    """Đăng ký toàn bộ event handler, chia trên 2 client (xem docstring đầu
+    file — lý do bắt buộc phải tách, KHÔNG gộp chung 1 client được).
+    admin_ids: set user_id được phép điều khiển (rỗng = cho phép bất kỳ ai
+    DM được điều khiển)."""
 
     def _is_admin(sender_id: int) -> bool:
         return not admin_ids or sender_id in admin_ids
 
-    @client.on(events.NewMessage(pattern=r"^/attach\s+(\S+)$"))
+    # ── user_client (userbot): /attach, /detach — cần userbot vì phải
+    # resolve/join được channel/group, việc bot_client không làm được. ──
+    @user_client.on(events.NewMessage(pattern=r"^/attach\s+(\S+)$"))
     async def _cmd_attach(event):
         if not _is_admin(event.sender_id):
             return
         ref = event.pattern_match.group(1)
         try:
-            channel_id = await _resolve_channel(client, ref)
+            channel_id = await _resolve_channel(user_client, ref)
         except Exception as e:
             await event.respond(f"⚠️ Không tìm/resolve được kênh '{ref}': {e}")
             return
@@ -102,35 +127,38 @@ def register_handlers(client: TelegramClient, channels: ChannelManager, admin_id
             await event.respond(
                 f"✅ Đã gắn kênh {channel_id} — bot sẽ đọc tin ngay khi có tin nhắn MỚI "
                 f"xuất hiện trong kênh này (tin cũ có sẵn từ trước sẽ KHÔNG đọc lại).\n"
-                f"Dùng /menu {ref} để mở bảng điều khiển."
+                f"Dùng /menu {ref} để mở bảng điều khiển (DM lệnh này cho BOT, "
+                f"không phải cho userbot này)."
             )
 
-    @client.on(events.NewMessage(pattern=r"^/detach\s+(\S+)$"))
+    @user_client.on(events.NewMessage(pattern=r"^/detach\s+(\S+)$"))
     async def _cmd_detach(event):
         if not _is_admin(event.sender_id):
             return
         ref = event.pattern_match.group(1)
         try:
-            channel_id = await _resolve_channel(client, ref)
+            channel_id = await _resolve_channel(user_client, ref)
         except Exception as e:
             await event.respond(f"⚠️ Không resolve được kênh: {e}")
             return
         await channels.detach(channel_id)
         await event.respond(f"✅ Đã gỡ kênh {channel_id} khỏi quản lý (dừng đọc + rời voice chat).")
 
-    @client.on(events.NewMessage(pattern=r"^/menu\s+(\S+)$"))
+    # ── bot_client (Bot API): /menu + callback nút bấm — BẮT BUỘC dùng
+    # bot_client vì đây là 2 chỗ duy nhất cần gửi nút (xem docstring). ──
+    @bot_client.on(events.NewMessage(pattern=r"^/menu\s+(\S+)$"))
     async def _cmd_menu(event):
         if not _is_admin(event.sender_id):
             return
         ref = event.pattern_match.group(1)
         try:
-            channel_id = await _resolve_channel(client, ref)
+            channel_id = await _resolve_channel(user_client, ref)
         except Exception as e:
             await event.respond(f"⚠️ Không resolve được kênh: {e}")
             return
         engine = channels.get(channel_id)
         if not engine:
-            await event.respond("⚠️ Kênh này chưa được /attach — dùng /attach trước.")
+            await event.respond("⚠️ Kênh này chưa được /attach — DM /attach cho userbot trước.")
             return
         mode = await engine.state.get_mode()
         playback = await engine.state.get_playback()
@@ -139,7 +167,7 @@ def register_handlers(client: TelegramClient, channels: ChannelManager, admin_id
             buttons=_menu_buttons(channel_id, mode, playback),
         )
 
-    @client.on(events.CallbackQuery(pattern=rf"^{_CB_PREFIX}:"))
+    @bot_client.on(events.CallbackQuery(pattern=rf"^{_CB_PREFIX}:"))
     async def _cmd_callback(event):
         if not _is_admin(event.sender_id):
             await event.answer("Không có quyền.", alert=True)
@@ -192,8 +220,10 @@ def register_handlers(client: TelegramClient, channels: ChannelManager, admin_id
     # ── Lắng nghe tin nhắn MỚI trong channel/group đã /attach ───────────
     # Handler KHÔNG dùng pattern (bắt mọi tin nhắn account nhìn thấy được),
     # tự lọc: bỏ qua chat riêng (DM lệnh điều khiển ở trên đã xử lý riêng),
-    # chỉ xử lý nếu channel_id đang được quản lý (đã /attach).
-    @client.on(events.NewMessage())
+    # chỉ xử lý nếu channel_id đang được quản lý (đã /attach). BẮT BUỘC ở
+    # user_client (userbot) vì bot_client không join channel/group nào cả,
+    # sẽ không bao giờ nhận được tin nhắn từ đó.
+    @user_client.on(events.NewMessage())
     async def _on_channel_message(event):
         if event.is_private:
             return

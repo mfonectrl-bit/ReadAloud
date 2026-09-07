@@ -1,11 +1,12 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-07
-**Current version:** v0.2.1 (fix crash `on_stream_end` — xem CHANGELOG
-[0.2.1]. Kế thừa pivot kiến trúc v0.2.0: BỎ RSS hoàn toàn, chuyển sang
-lắng nghe trực tiếp tin nhắn mới trong channel/group Telegram đã /attach —
-xem CHANGELOG [0.2.0] để rõ lý do và scope thay đổi. CHƯA test thật trên
-Telegram/Railway sau pivot này.)
+**Current version:** v0.3.0 (tách 2 Telegram client — userbot + Bot API —
+để `/menu` hiện được nút bấm, xem CHANGELOG [0.3.0]. Kế thừa fix crash
+`on_stream_end` ở v0.2.1 và pivot kiến trúc v0.2.0: BỎ RSS hoàn toàn,
+chuyển sang lắng nghe trực tiếp tin nhắn mới trong channel/group Telegram
+đã /attach — xem CHANGELOG [0.2.0] để rõ lý do và scope thay đổi. CHƯA
+test thật trên Telegram/Railway với `BOT_TOKEN` thật.)
 **Độc lập:** App này KHÔNG tự đi lấy tin từ bất kỳ nguồn nào — không RSS,
 không gọi app ngoài nào cả. Nguồn tin DUY NHẤT là tin nhắn tự phát sinh
 trong chính channel/group đã gắn.
@@ -55,8 +56,19 @@ retest lại phần này sau pivot vì không đụng tới các file này:**
 - `tts.py` — gọi Gemini TTS thật (model đang preview, response format có
   thể lệch nhẹ so với tài liệu Google đã tra cứu lúc viết code).
 - `telethon_bot.py` — luồng DM + nút bấm + **listener tin nhắn mới
-  (`events.NewMessage()` toàn cục)** thật trên Telegram. Đây là phần MỚI
-  nhất (v0.2.0), rủi ro cao nhất hiện tại vì chưa có lần chạy thật nào.
+  (`events.NewMessage()` toàn cục)** thật trên Telegram. Đây là phần rủi ro
+  cao nhất hiện tại vì chưa có lần chạy thật nào (từ v0.2.0 tới giờ).
+  🔴 v0.3.0: Phát hiện qua ảnh chụp Telegram thật (2026-09-07) — nút bấm
+  `/menu` KHÔNG hiện, do userbot thường gửi `buttons=...` bị server
+  Telegram âm thầm bỏ qua (chỉ Bot API mới gửi nút được — xác nhận qua
+  nhiều nguồn kỹ thuật, xem CHANGELOG [0.3.0]). Đã sửa: tách thêm 1
+  `bot_client` (Bot API, `BOT_TOKEN`) chỉ lo `/menu` + callback nút bấm;
+  userbot A giữ nguyên việc `/attach`/`/detach`/nghe tin nhắn kênh. Verify
+  được bằng mock 2 client (đúng handler → đúng client, không lẫn). CHƯA
+  verify được thật trên Telegram vì cần `BOT_TOKEN` thật (Zosh đang tự
+  tạo qua @BotFather) — rủi ro còn lại: chưa chắc chắn 100% việc admin
+  phải `/start` bot trước khi dùng `/menu` có đủ rõ ràng trong luồng thật
+  hay không, cần Zosh test và phản hồi.
 - `state_store.py` — sau khi đổi field item từ `{title, desc, link}` (RSS)
   sang `{guid, text}` (Telegram message), chưa retest lại bằng fakeredis.
 

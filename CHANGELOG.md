@@ -2,6 +2,69 @@
 
 ---
 
+## [0.3.0] — 2026-09-07 — Fix: nút bấm /menu không hiện (thiếu Bot API riêng)
+
+### Bug
+Sau khi fix xong crash pytgcalls (v0.2.1), `/attach` và `/menu` chạy được,
+account trả lời đúng text, nhưng **bảng điều khiển không hiện nút bấm nào
+cả** — chỉ có dòng "🎙 Bảng điều khiển — kênh ..." trơn (ảnh chụp màn hình
+Telegram xác nhận: tin nhắn gửi thành công, nhưng phần buttons trống).
+
+### Nguyên nhân
+Đây KHÔNG phải bug code — là giới hạn cứng của server Telegram, xác nhận
+qua nhiều nguồn kỹ thuật (docs Pyrogram, cộng đồng Telethon): **chỉ tài
+khoản Bot API (đăng nhập bằng `bot_token`, tạo qua @BotFather) mới được
+phép gửi nút (keyboard/inline keyboard)**. Tài khoản userbot thường (login
+bằng số điện thoại + session, như account A) gửi nút sẽ bị server Telegram
+**âm thầm bỏ qua** phần `buttons` — tin nhắn text vẫn tới bình thường, chỉ
+riêng nút bị lọc mất trước khi tới máy người nhận. Toàn bộ code cũ dùng 1
+account duy nhất (userbot A) cho cả việc join voice chat lẫn gửi menu nút
+bấm → nút không bao giờ hiện được, bất kể code đúng hay sai.
+
+### Đã sửa — tách 2 client (Hướng A đã chọn, giữ được UX bấm nút)
+- `config.py`: thêm `BOT_TOKEN` (bắt buộc, tạo bot mới qua @BotFather).
+- `main.py`: dựng thêm 1 `TelegramClient` thứ 2 đăng nhập bằng
+  `bot_token=config.BOT_TOKEN` (`bot_client`), chạy song song với userbot
+  qua `asyncio.gather(...)`. `_check_config()` thêm check bắt buộc
+  `BOT_TOKEN`.
+- `core/telethon_bot.py`: `register_handlers()` đổi chữ ký, nhận thêm
+  `bot_client`. Phân chia lại:
+  - **user_client (userbot A)**: `/attach`, `/detach`, listener tin nhắn
+    mới trong channel/group — giữ nguyên như cũ (bot_client không join
+    được channel nên không thể đảm nhiệm phần này).
+  - **bot_client (Bot API)**: `/menu` (gửi kèm nút) + `CallbackQuery`
+    (nhận sự kiện bấm nút) — chuyển hẳn sang đây, đây là 2 chỗ DUY NHẤT
+    trong code có gửi `buttons=...`.
+  - `_resolve_channel()` LUÔN dùng `user_client` dù được gọi từ handler
+    nào — vì channel/group riêng tư chỉ userbot (đã join) mới đủ thông tin
+    peer để resolve, bot_client (chưa từng join) sẽ không resolve được.
+- Không đụng `core/news_engine.py`, `core/channel_manager.py`,
+  `core/voice_manager.py` — các action play/pause/skip/... không phụ
+  thuộc Telegram client cụ thể nào, chạy đúng y hệt dù nhận callback từ
+  client nào.
+
+### Thay đổi vận hành (cần biết khi dùng)
+- `/attach`, `/detach`: vẫn DM cho userbot A như cũ, KHÔNG đổi.
+- `/menu <channel>`: **giờ phải DM cho BOT MỚI** (không phải userbot A) —
+  vì chỉ bot mới gửi nút được. Phải `/start` bot ít nhất 1 lần trước khi
+  dùng `/menu` lần đầu (yêu cầu chung Bot API: bot không tự nhắn trước cho
+  người lạ được).
+- Cần thêm biến môi trường mới trên Railway: `BOT_TOKEN`.
+
+### Verify
+- `py_compile` + `pyflakes` PASS toàn project, diff scope đúng 3 file code
+  (`config.py`, `main.py`, `core/telethon_bot.py`).
+- Test thật bằng mock 2 client (`MagicMock(spec=TelegramClient)`), gọi
+  `register_handlers()`, xác nhận: `user_client.on()` được gọi đúng 3 lần
+  (2 `NewMessage` lệnh + 1 listener), `bot_client.on()` được gọi đúng 2 lần
+  (`NewMessage` /menu + `CallbackQuery`) — không lẫn lộn.
+- `_cb()`/`_parse_cb()` round-trip verify không đổi hành vi cũ (callback
+  data format giữ nguyên).
+- CHƯA test được thật trên Telegram (cần `BOT_TOKEN` thật từ @BotFather —
+  Zosh đang tự tạo).
+
+---
+
 ## [0.2.1] — 2026-09-07 — Fix crash loop: `on_stream_end` không tồn tại ở pytgcalls 2.3.3
 
 ### Bug

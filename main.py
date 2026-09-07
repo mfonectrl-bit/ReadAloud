@@ -32,6 +32,8 @@ def _check_config() -> bool:
         missing.append("TELEGRAM_SESSION (tạo bằng tools/generate_session.py)")
     if not config.GEMINI_API_KEYS:
         missing.append("GEMINI_API_KEYS (hoặc GEMINI_API_KEY)")
+    if not config.BOT_TOKEN:
+        missing.append("BOT_TOKEN (tạo bot qua @BotFather — bắt buộc để /menu hiện được nút bấm)")
     if missing:
         log.error("Thiếu cấu hình bắt buộc: " + ", ".join(missing))
         return False
@@ -51,6 +53,20 @@ async def async_main() -> None:
     me = await client.get_me()
     log.info(f"[Telethon] Đăng nhập thành công: {me.first_name} (id={me.id})")
 
+    # Client thứ 2, đăng nhập bằng Bot API (BOT_TOKEN) — CHỈ dùng để gửi
+    # /menu (kèm nút bấm) và nhận callback khi bấm nút. Lý do cần riêng: xem
+    # chú thích BOT_TOKEN trong config.py — userbot thường gửi nút bị
+    # Telegram lờ đi, chỉ tài khoản Bot API mới gửi nút được. Bot này không
+    # join channel/group nào cả.
+    bot_client = TelegramClient(
+        StringSession(),
+        config.TELEGRAM_API_ID,
+        config.TELEGRAM_API_HASH,
+    )
+    await bot_client.start(bot_token=config.BOT_TOKEN)
+    bot_me = await bot_client.get_me()
+    log.info(f"[Telethon] Bot điều khiển đăng nhập thành công: @{bot_me.username} (id={bot_me.id})")
+
     store = None
     voice = None
     try:
@@ -61,13 +77,17 @@ async def async_main() -> None:
         await voice.start()
 
         channels = ChannelManager(store, tts, voice)
-        register_handlers(client, channels, config.ADMIN_USER_IDS)
+        register_handlers(client, bot_client, channels, config.ADMIN_USER_IDS)
 
         restored = await channels.restore_from_state()
         log.info(f"Sẵn sàng — {restored} kênh khôi phục từ lần chạy trước. "
-                 f"DM cho account này với /attach <channel> để bắt đầu.")
+                 f"DM cho account này với /attach <channel> để bắt đầu, "
+                 f"rồi DM cho @{bot_me.username} với /menu <channel> để mở bảng điều khiển.")
 
-        await client.run_until_disconnected()
+        await asyncio.gather(
+            client.run_until_disconnected(),
+            bot_client.run_until_disconnected(),
+        )
     finally:
         if store:
             await store.close()
