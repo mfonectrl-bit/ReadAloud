@@ -72,7 +72,7 @@ def _load_gemini_keys() -> list:
 
 
 GEMINI_API_KEYS = _load_gemini_keys()
-TTS_MODEL       = _env("TTS_MODEL", "gemini-2.5-flash-tts")   # xem README: đổi được qua env
+TTS_MODEL       = _env("TTS_MODEL", "gemini-2.5-flash-preview-tts")   # xem README: đổi được qua env
 TTS_VOICE       = _env("TTS_VOICE", "Kore")
 TTS_SAMPLE_RATE = _env_int("TTS_SAMPLE_RATE", 24000)   # Gemini TTS trả PCM 24kHz mono s16le
 
