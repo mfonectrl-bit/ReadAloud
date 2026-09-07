@@ -1,7 +1,12 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-07
-**Current version:** v0.3.4 (fix crash khi phát tin: container Railway
+**Current version:** v0.3.5 (fix `voice_manager.py`: `pause()`/`resume()`
+gọi sai tên hàm pytgcalls (`pause_stream`/`resume_stream` không tồn
+tại); `play_pcm()` truyền sai kwarg `join_as` — luôn `TypeError`, ngăn
+MỌI lần phát audio. Đã verify bằng cách cài đúng `py-tgcalls==2.3.3` và
+soi API thật. Thêm `railway.toml` ép builder NIXPACKS. Xem CHANGELOG
+[0.3.5]. Kế thừa v0.3.4: fix crash khi phát tin: container Railway
 thiếu binary `ffmpeg` hệ thống → `FileNotFoundError` unhandled văng lên
 `_cmd_callback`, bot không phát được tin nào dù TTS đã chạy xong. Thêm
 `nixpacks.toml` để Nixpacks cài `ffmpeg`; mở rộng except trong

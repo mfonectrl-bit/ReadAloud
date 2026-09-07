@@ -28,7 +28,7 @@ import tempfile
 from typing import Callable, Optional
 
 from pytgcalls import PyTgCalls, filters as pytgcalls_filters
-from pytgcalls.types import MediaStream
+from pytgcalls.types import MediaStream, GroupCallConfig
 
 from logger import get_logger
 
@@ -109,10 +109,8 @@ class VoiceManager:
             # [VERIFY] Chữ ký play()/join_as có thể khác theo version pytgcalls
             # đã pin trong requirements.txt — nếu lỗi TypeError ở dòng này,
             # đây là đúng chỗ cần sửa (xem docstring đầu file).
-            kwargs = {}
-            if join_as_channel:
-                kwargs["join_as"] = channel_id
-            await self._app.play(channel_id, stream, **kwargs)
+            config = GroupCallConfig(join_as=channel_id) if join_as_channel else None
+            await self._app.play(channel_id, stream, config=config)
             log.info(f"[{channel_id}] Đang phát ({len(pcm_bytes)} bytes PCM).")
         except Exception as e:
             self._cleanup_temp_file(channel_id)
@@ -133,7 +131,7 @@ class VoiceManager:
             log.warning(f"[{channel_id}] Lỗi khi rời voice chat (có thể đã rời sẵn): {e}")
 
     async def pause(self, channel_id: int) -> None:
-        await self._app.pause_stream(channel_id)
+        await self._app.pause(channel_id)
 
     async def resume(self, channel_id: int) -> None:
-        await self._app.resume_stream(channel_id)
+        await self._app.resume(channel_id)

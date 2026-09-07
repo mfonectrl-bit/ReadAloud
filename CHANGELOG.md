@@ -2,6 +2,38 @@
 
 ---
 
+## [0.3.5] — 2026-09-07 — Fix pause/resume/play sai API pytgcalls 2.3.3 + ép builder Nixpacks
+
+### Bug (log thật)
+```
+'PyTgCalls' object has no attribute 'pause_stream'
+'PyTgCalls' object has no attribute 'resume_stream'
+```
+Và ffmpeg vẫn thiếu (`FileNotFoundError: 'ffmpeg'`) dù đã thêm `nixpacks.toml` ở
+v0.3.4 — nghi Railway project đang dùng builder Railpack (mặc định mới),
+bỏ qua `nixpacks.toml`.
+
+### Đã sửa (`core/voice_manager.py`)
+- `pause()`/`resume()`: gọi đúng tên hàm thật đã verify bằng cách cài
+  đúng `py-tgcalls==2.3.3` (pin trong requirements.txt) và kiểm tra
+  `dir(PyTgCalls)` — API thật là `pause(chat_id)`/`resume(chat_id)`,
+  KHÔNG có hậu tố `_stream`.
+- `play_pcm()`: bỏ kwarg `join_as=` (không tồn tại trong chữ ký
+  `play(chat_id, stream=None, config=None)` của bản pin — sẽ luôn
+  `TypeError`, ngăn MỌI lần phát audio thành công dù ffmpeg đã có).
+  Đổi sang đúng API: `GroupCallConfig(join_as=channel_id)` truyền qua
+  `config=`.
+- Thêm `railway.toml` (`builder = "NIXPACKS"`) để ép Railway dùng đúng
+  Nixpacks, đảm bảo đọc `nixpacks.toml` đã thêm ở v0.3.4.
+
+### Chưa verify được
+Không có Railway/Telegram thật trong sandbox để chạy full luồng play/
+pause/resume. Cần deploy + test thật; nếu vẫn báo thiếu `ffmpeg` sau khi
+có `railway.toml`, có thể project đã chuyển hẳn qua Railpack — cần kiểm
+tra Settings → Build trên Railway dashboard.
+
+---
+
 ## [0.3.4] — 2026-09-07 — Fix crash phát tin: thiếu `ffmpeg` trên build image
 
 ### Bug (từ log Railway thật)
