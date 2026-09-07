@@ -2,6 +2,36 @@
 
 ---
 
+## [0.3.6] — 2026-09-07 — Fix build failed: `python: command not found`
+
+### Bug (log build Railway thật)
+```
+/bin/bash: line 1: python: command not found
+Build Failed ... exit code: 127
+```
+Build log xác nhận Nixpacks ĐÃ đọc đúng `nixpacks.toml` và cài `ffmpeg`
+thành công (`copying path '...ffmpeg-7.1-bin' from cache.nixos.org`),
+nhưng bước cài `pip install -r requirements.txt` fail vì thiếu `python`.
+
+### Nguyên nhân
+`nixpacks.toml` ở v0.3.4/0.3.5:
+```toml
+[phases.setup]
+nixPkgs = ["ffmpeg"]
+```
+Theo docs Nixpacks, khai báo `nixPkgs` trong file config sẽ **GHI ĐÈ**
+hoàn toàn danh sách package mặc định do provider (Python) tự thêm —
+mất luôn `python3` khỏi môi trường build. Phải dùng token đặc biệt
+`"..."` để **nối thêm** vào danh sách mặc định thay vì thay thế.
+
+### Đã sửa
+```toml
+[phases.setup]
+nixPkgs = ["...", "ffmpeg"]
+```
+
+---
+
 ## [0.3.5] — 2026-09-07 — Fix pause/resume/play sai API pytgcalls 2.3.3 + ép builder Nixpacks
 
 ### Bug (log thật)

@@ -1,7 +1,10 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-07
-**Current version:** v0.3.5 (fix `voice_manager.py`: `pause()`/`resume()`
+**Current version:** v0.3.6 (fix build failed `python: command not
+found` — `nixpacks.toml` khai `nixPkgs = ["ffmpeg"]` đã ghi đè mất
+package python mặc định; sửa thành `["...", "ffmpeg"]` để nối thêm thay
+vì thay thế. Xem CHANGELOG [0.3.6]. Kế thừa v0.3.5: fix `voice_manager.py`: `pause()`/`resume()`
 gọi sai tên hàm pytgcalls (`pause_stream`/`resume_stream` không tồn
 tại); `play_pcm()` truyền sai kwarg `join_as` — luôn `TypeError`, ngăn
 MỌI lần phát audio. Đã verify bằng cách cài đúng `py-tgcalls==2.3.3` và
