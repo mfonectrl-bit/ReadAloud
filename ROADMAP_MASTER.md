@@ -41,11 +41,20 @@
       mới vào kênh — tự đọc ngay, KHÔNG cần bấm Resume tay; (2) để bot tự
       đọc qua vài tin liên tiếp KHÔNG bấm nút gì — panel `/menu` tự cập
       nhật đúng tin đang đọc theo thời gian thực (xem CHANGELOG [0.3.11]).
-- [ ] 🟡 Theo dõi `AttributeError: 'int' object has no attribute
-      'chat_id'` (log 2026-09-07) — nghi ngờ pin `ntgcalls==3.0.0b4` từ
-      [0.3.9] chưa thật sự được áp dụng trên image đang chạy (log in ra
-      "NTgCalls v2.2.5" thay vì bản đã pin). Chưa xử lý — ngoài scope
-      2 bug chính vừa fix ở [0.3.11], xem PROJECT_STATE.md.
+- [ ] 🔴 Xác nhận version code thật đang chạy trên Railway KHỚP với bản
+      zip bro gửi cho AI làm việc — có dấu hiệu lệch (xem CHANGELOG
+      [0.3.12] + PROJECT_STATE). Nếu Railway có commit/deploy trực tiếp
+      không qua zip gửi cho AI, cần đồng bộ lại để tránh fix nhầm nền.
+- [ ] 🔴 Deploy v0.3.12, xác nhận panel `/menu` hiện đúng "Đang đọc" NGAY
+      khi vừa mở, kể cả lúc mở giữa chừng 1 track đang phát dở.
+- [ ] 🟡 `AttributeError: 'int' object has no attribute 'chat_id'` (log
+      2026-09-07, lặp lại nhiều lần) — ĐÃ xác nhận KHÔNG phải do pin
+      `ntgcalls==3.0.0b4` sai (log mới nhất in đúng
+      `NTgCalls v3.0.0b4+dev.62d5919`, đúng bản đã pin) — đây là lỗi
+      THẬT nằm trong chính bản `pytgcalls==3.0.0.dev2`/`ntgcalls==3.0.0b4`
+      (bản dev/beta). Chưa chặn hoạt động (bài kế vẫn phát bình thường
+      ngay sau đó) nên chưa xử lý, cần theo dõi thêm nếu gây hậu quả rõ
+      hơn.
 
 ## Phase 2 — Multi-tenant "tự vận hành" (BYO session)
 - [ ] Luồng cho user khác tự tạo session riêng qua bot (không chỉ chạy tay

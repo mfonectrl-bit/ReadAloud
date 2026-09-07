@@ -191,10 +191,13 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             return
         mode = await engine.state.get_mode()
         playback = await engine.state.get_playback()
-        sent = await event.respond(
-            f"🎙 Bảng điều khiển — kênh {channel_id}",
-            buttons=_menu_buttons(channel_id, mode, playback),
-        )
+        status = await engine.cmd_status()
+        # Dùng cmd_status() (có dòng "Đang đọc: ...") NGAY từ lúc mở panel,
+        # KHÔNG dùng text tĩnh "🎙 Bảng điều khiển" — nếu không, panel vừa
+        # mở sẽ trắng thông tin "Đang đọc" cho tới khi track KẾ TIẾP bắt
+        # đầu mới có (do _refresh_panel chỉ chạy lúc 1 track bắt đầu), dễ
+        # gây hiểu lầm "tin cũ không cập nhật" dù thực ra là "chưa từng có".
+        sent = await event.respond(status, buttons=_menu_buttons(channel_id, mode, playback))
         await engine.state.set_panel(event.chat_id, sent.id)
 
     async def _refresh_menu_after(event, engine, channel_id) -> None:

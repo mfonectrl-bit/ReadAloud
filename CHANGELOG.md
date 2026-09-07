@@ -2,6 +2,36 @@
 
 ---
 
+## [0.3.12] — 2026-09-07 — Fix: panel `/menu` mới mở không hiện "Đang đọc"
+
+### Bug
+Ảnh chụp bro gửi cho thấy panel `/menu` hiện "Đang đọc" là tin cũ hơn tin
+thực tế đang phát.
+
+### Nguyên nhân
+`_cmd_menu` (`core/telethon_bot.py`) gửi text TĨNH
+`"🎙 Bảng điều khiển — kênh {channel_id}"`, không gọi `cmd_status()` —
+nên panel vừa mở **không có dòng "Đang đọc" ngay**, phải chờ tới lúc
+track KẾ TIẾP bắt đầu (`_speak_item()` gọi `_refresh_panel`, thêm ở
+[0.3.11]) mới có. Nếu admin mở `/menu` giữa lúc 1 track đang phát dở
+(không phải lúc track vừa bắt đầu), panel mới mở sẽ thiếu thông tin
+"Đang đọc" cho tới track sau — dễ nhầm thành "tin cũ không cập nhật".
+
+### Đã sửa (`core/telethon_bot.py`, đúng 1 hàm `_cmd_menu`)
+Dùng `cmd_status()` (đã có sẵn dòng "Đang đọc") thay cho text tĩnh, hiển
+thị đúng trạng thái THẬT ngay khi mở panel.
+
+### Chưa verify được
+⚠️ Log + ảnh chụp bro gửi cho bug gốc [0.3.11] có dấu hiệu KHÔNG khớp
+hoàn toàn với code trong `ReadAloud.zip` bro đã gửi (panel trong ảnh có
+"Đang đọc" ngay từ 1 `/menu` mới mở — điều mà bản code trước khi sửa
+lỗi này không thể làm được) — nghi ngờ bản đang chạy thật trên Railway
+khác với bản zip bro gửi cho tao. Đã hỏi bro xác nhận lại, CHƯA có câu
+trả lời. Đề nghị xác nhận version đang chạy thật trước khi tiếp tục fix
+thêm, tránh sửa nhầm trên nền sai.
+
+---
+
 ## [0.3.11] — 2026-09-07 — Fix: im lặng khi hết hàng đợi + menu hiện tin cũ
 
 ### Bối cảnh
