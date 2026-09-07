@@ -49,11 +49,32 @@ class ChannelManager:
 
     async def restore_from_state(self, notify_cb=None) -> int:
         """Sau khi restart process, quét Redis tìm các kênh đã /attach từ
-        trước và tạo lại NewsEngine cho từng kênh (KHÔNG tự resume phát —
-        chỉ khôi phục việc lắng nghe tin nhắn mới, admin tự /play lại nếu
-        muốn, tránh bất ngờ phát audio vào channel ngay lúc vừa deploy xong)."""
+        trước và tạo lại NewsEngine cho từng kênh.
+
+        ⚠️ BẮT BUỘC dọn `now_playing` cũ (xem CHANGELOG bug "hàng đợi cứ
+        dài thêm, không tự phát"): `now_playing` sống sót qua restart
+        trong Redis, nhưng phiên phát audio thật (VoiceManager/PyTgCalls)
+        thì KHÔNG — mỗi lần restart là 1 phiên hoàn toàn mới, chẳng có gì
+        đang phát cả. Nếu không dọn, `now_playing` cũ khiến
+        `NewsEngine.handle_new_message()` tưởng nhầm đang phát dở, chặn
+        luôn việc tự phát tin mới mãi mãi (điều kiện `if not now_playing`).
+
+        Cách B (đã chọn, xem thảo luận CHANGELOG): nếu `playback` đang
+        "playing" lúc restart, TỰ ĐỘNG phát tiếp từ hàng đợi luôn — không
+        chờ tin mới hay admin bấm gì. Đây là hành vi CHỦ Ý, không phải
+        default an toàn — nếu admin restart lúc kênh đang "playing", voice
+        chat sẽ tự phát lại ngay lập tức không báo trước."""
         channel_ids = await self.store.list_active_channels()
         for cid in channel_ids:
-            self.get_or_create(cid, notify_cb=notify_cb)
+            engine = self.get_or_create(cid, notify_cb=notify_cb)
+            now_playing = await engine.state.get_now_playing()
+            if now_playing:
+                await engine.state.set_now_playing(None)
+                log.info(f"[{cid}] Dọn now_playing cũ ('{now_playing.get('text','')[:40]}') "
+                         f"còn sót lại từ trước restart — phiên phát audio thật không còn tồn tại.")
+            playback = await engine.state.get_playback()
+            if playback == "playing":
+                log.info(f"[{cid}] playback='playing' lúc restart — tự phát tiếp hàng đợi (Cách B).")
+                await engine.play_next_sequential()
         log.info(f"Khôi phục {len(channel_ids)} kênh từ Redis sau restart.")
         return len(channel_ids)
