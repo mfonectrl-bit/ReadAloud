@@ -10,6 +10,7 @@ import asyncio
 import sys
 
 from telethon import TelegramClient
+from telethon.errors import FloodWaitError
 from telethon.sessions import StringSession
 
 import config
@@ -59,13 +60,27 @@ async def async_main() -> None:
     # Telegram lờ đi, chỉ tài khoản Bot API mới gửi nút được. Bot này không
     # join channel/group nào cả.
     bot_client = TelegramClient(
-        StringSession(),
+        StringSession(config.BOT_SESSION),
         config.TELEGRAM_API_ID,
         config.TELEGRAM_API_HASH,
     )
-    await bot_client.start(bot_token=config.BOT_TOKEN)
+    try:
+        await bot_client.start(bot_token=config.BOT_TOKEN)
+    except FloodWaitError as e:
+        # Không crash toàn app — nếu không, platform sẽ restart container
+        # ngay lập tức, gọi lại ImportBotAuthorizationRequest trong lúc
+        # đang bị khoá và tự tạo vòng lặp crash-loop vô hạn (xem CHANGELOG).
+        log.error(f"[Telethon] Bot điều khiển dính FloodWait, chờ {e.seconds}s rồi thử lại...")
+        await asyncio.sleep(e.seconds)
+        await bot_client.start(bot_token=config.BOT_TOKEN)
     bot_me = await bot_client.get_me()
     log.info(f"[Telethon] Bot điều khiển đăng nhập thành công: @{bot_me.username} (id={bot_me.id})")
+    if not config.BOT_SESSION:
+        log.info(
+            "[Telethon] BOT_SESSION đang trống — set biến môi trường BOT_SESSION "
+            f"bằng giá trị sau để các lần restart sau không phải login lại bot "
+            f"(tránh dính FloodWait): {bot_client.session.save()}"
+        )
 
     store = None
     voice = None

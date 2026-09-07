@@ -49,6 +49,15 @@ TELEGRAM_SESSION    = _env("TELEGRAM_SESSION")          # string session (Teleth
 # userbot (TELEGRAM_SESSION) đảm nhiệm như cũ.
 BOT_TOKEN = _env("BOT_TOKEN")
 
+# Session của bot_client (Telethon StringSession) — KHÔNG bắt buộc lúc đầu.
+# Nếu để trống, lần chạy đầu tiên Telethon sẽ tự login bằng BOT_TOKEN (gọi
+# ImportBotAuthorizationRequest) rồi in ra session string trong log; copy
+# giá trị đó vào biến môi trường BOT_SESSION để các lần chạy/restart sau
+# KHÔNG phải gọi lại ImportBotAuthorizationRequest nữa (API này bị Telegram
+# giới hạn tần suất gọi — gọi lại liên tục mỗi lần container restart sẽ
+# dính FloodWaitError).
+BOT_SESSION = _env("BOT_SESSION")
+
 # ── Redis (state riêng của app này — KHÔNG dùng chung Redis với 2 app kia) ──
 REDIS_URL = _env("REDIS_URL", "redis://localhost:6379/0")
 

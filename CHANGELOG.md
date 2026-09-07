@@ -2,6 +2,62 @@
 
 ---
 
+## [0.3.1] — 2026-09-07 — Fix: crash-loop khi deploy (FloodWaitError bot_client)
+
+### Bug
+Deploy production restart liên tục, log lặp vô hạn:
+```
+telethon.errors.rpcerrorlist.FloodWaitError: A wait of NNNN seconds is
+required (caused by ImportBotAuthorizationRequest)
+```
+crash ngay tại `main.py:66` (`await bot_client.start(bot_token=...)`),
+container restart (~5s/lần), số giây FloodWait giảm dần đều theo thời
+gian thực (2355 → 2350 → 2345...) — xác nhận qua log thực tế
+(`1788744412425_logs_1788744388711.log`).
+
+### Nguyên nhân (reproduce/verify được từ log + code)
+`bot_client` dựng bằng `StringSession()` **rỗng** (main.py, dòng 62 bản
+0.3.0) → mỗi lần process khởi động (kể cả mỗi lần platform tự restart)
+đều phải gọi lại `ImportBotAuthorizationRequest` để login lại bot từ đầu.
+API này bị Telegram giới hạn tần suất gọi. Khi dính FloodWaitError, code
+không catch lỗi → toàn bộ app crash → platform restart ngay lập tức →
+gọi lại `ImportBotAuthorizationRequest` trong lúc đang bị khoá → vòng
+lặp crash-loop, deploy không bao giờ ổn định.
+
+### Đã sửa (đúng scope: chỉ `main.py`, `config.py`, `.env.example`)
+- `config.py`: thêm `BOT_SESSION` (env var mới, mặc định rỗng) để lưu lại
+  session của `bot_client` giữa các lần restart.
+- `main.py`:
+  - `bot_client` dùng `StringSession(config.BOT_SESSION)` thay vì
+    `StringSession()` rỗng → login lại 1 lần duy nhất, các lần restart
+    sau tái sử dụng session cũ, không gọi `ImportBotAuthorizationRequest`
+    nữa.
+  - Bọc `bot_client.start(...)` trong `try/except FloodWaitError`: nếu
+    vẫn dính (vd. lần setup đầu), `sleep(e.seconds)` rồi retry 1 lần
+    thay vì crash toàn app.
+  - Sau khi login bot thành công lần đầu (khi `BOT_SESSION` đang rỗng),
+    log ra session string để copy vào biến môi trường `BOT_SESSION`.
+- `.env.example`: thêm `BOT_TOKEN`, `BOT_SESSION` kèm chú thích.
+
+### Việc cần làm sau khi deploy bản này
+1. Deploy `news_voice_bot_v0_3_1_fix.zip`, để `BOT_SESSION` **rỗng** ở
+   lần deploy đầu tiên.
+2. Sau khi container chạy được (dù có thể vẫn phải chờ hết FloodWait cũ
+   1 lần), xem log dòng `BOT_SESSION đang trống — set biến môi trường...`,
+   copy giá trị session in ra.
+3. Set biến môi trường `BOT_SESSION` = giá trị vừa copy trên platform
+   deploy, sau đó restart lại — từ đây các lần restart sau sẽ không còn
+   gọi `ImportBotAuthorizationRequest` nữa, không còn nguy cơ crash-loop
+   FloodWait do restart.
+
+### Chưa verify được (do không truy cập được platform deploy thật)
+- Chưa chạy thử thực tế trên môi trường Railway của bro để xác nhận hết
+  hẳn crash-loop — chỉ verify được: syntax hợp lệ (`py_compile`), diff
+  đúng phạm vi 3 file nêu trên, logic khớp với nguyên nhân đã trace từ
+  log. Đề nghị bro deploy thử và gửi lại log nếu vẫn còn lỗi.
+
+---
+
 ## [0.3.0] — 2026-09-07 — Fix: nút bấm /menu không hiện (thiếu Bot API riêng)
 
 ### Bug

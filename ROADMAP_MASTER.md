@@ -23,6 +23,9 @@
 - [ ] 🔴 Test thật: bot join voice chat + phát audio + tự chuyển bài qua
       `on_stream_end` callback sau khi fix v0.2.1 (chưa có lần chạy thành
       công nào từ trước tới giờ).
+- [ ] 🔴 Deploy v0.3.1, xác nhận hết crash-loop `FloodWaitError` khi
+      restart container (xem CHANGELOG [0.3.1] + PROJECT_STATE) — nhớ set
+      `BOT_SESSION` sau lần chạy đầu thành công.
 - [ ] 🔴 Test thật v0.3.0: tạo `BOT_TOKEN` qua @BotFather, set biến Railway,
       xác nhận `/menu` (DM cho BOT, không phải userbot) hiện đúng nút bấm
       và bấm nút hoạt động (play/pause/skip/mode/list/pick).
