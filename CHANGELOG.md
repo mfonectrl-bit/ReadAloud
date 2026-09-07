@@ -2,6 +2,39 @@
 
 ---
 
+## [0.3.13] — 2026-09-07 — Fix: "Phát trực tiếp" không kích hoạt ngay lúc deploy
+
+### Yêu cầu
+Bro báo mới deploy lên, "Phát trực tiếp" (live voice chat) không kích
+hoạt ngay — phải đợi có bản tin mới mới thấy bật.
+
+### Nguyên nhân
+`VoiceManager` chỉ JOIN voice chat bên trong `play_pcm()` — tức là chỉ
+join khi có content THẬT để phát. `restore_from_state()`
+(`core/channel_manager.py`) sau restart: nếu `playback == "playing"`
+nhưng **hàng đợi đang rỗng** lúc đó, `play_next_sequential()` không có
+gì để phát nên không gọi `play_pcm()`, nên không join — "Phát trực tiếp"
+chỉ bật lên khi có tin MỚI tới kích hoạt lần đầu, có thể rất lâu sau khi
+deploy, dù kênh thực chất đang ở trạng thái "đang on air"
+(`playback=playing`, chỉ là tạm hết hàng đợi).
+
+### Đã sửa
+- `core/voice_manager.py`: thêm `join_silent(channel_id, seconds=3.0)` —
+  chủ động join voice chat ngay bằng 1 đoạn PCM im lặng ngắn (không cần
+  content thật). Tái dùng `play_pcm()` sẵn có (không phải request riêng).
+- `core/channel_manager.py`, `restore_from_state()`: nếu
+  `playback == "playing"` mà `play_next_sequential()` trả về `False`
+  (hàng đợi rỗng lúc restart), gọi `join_silent()` ngay để "Phát trực
+  tiếp" bật ngay lập tức thay vì chờ tin mới.
+
+### Chưa verify được
+Chưa deploy thử thật để xác nhận "Phát trực tiếp" bật ngay đúng như mong
+đợi (chỉ verify qua đọc code + `py_compile`). Đề nghị bro deploy lúc
+hàng đợi đang rỗng (hoặc detach hết tin cũ trước), xem có bật ngay không
+cần đợi tin mới.
+
+---
+
 ## [0.3.12] — 2026-09-07 — Fix: panel `/menu` mới mở không hiện "Đang đọc"
 
 ### Bug

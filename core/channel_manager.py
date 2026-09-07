@@ -85,6 +85,20 @@ class ChannelManager:
             playback = await engine.state.get_playback()
             if playback == "playing":
                 log.info(f"[{cid}] playback='playing' lúc restart — tự phát tiếp hàng đợi (Cách B).")
-                await engine.play_next_sequential()
+                played = await engine.play_next_sequential()
+                if not played:
+                    # Hàng đợi rỗng lúc restart: play_next_sequential() ở
+                    # trên KHÔNG có gì để phát nên KHÔNG tự join voice chat
+                    # (play_pcm() chỉ chạy khi có content thật) — nếu để vậy,
+                    # "Phát trực tiếp" chỉ bật khi có tin MỚI tới, có thể rất
+                    # lâu sau deploy dù kênh đang ở trạng thái "playing" (on
+                    # air). Chủ động join bằng đoạn im lặng ngắn ngay bây giờ.
+                    try:
+                        await self.voice.join_silent(cid)
+                        log.info(f"[{cid}] Hàng đợi rỗng lúc restart — đã chủ động join "
+                                 f"voice chat ngay (Phát trực tiếp) bằng đoạn im lặng ngắn.")
+                    except Exception as e:
+                        log.warning(f"[{cid}] Không join được voice chat ngay lúc restart "
+                                    f"(sẽ tự join khi có tin mới tới): {e}")
         log.info(f"Khôi phục {len(channel_ids)} kênh từ Redis sau restart.")
         return len(channel_ids)

@@ -135,6 +135,23 @@ class VoiceManager:
                 f"hoặc account có quyền tự bật voice chat không."
             ) from e
 
+    async def join_silent(self, channel_id: int, seconds: float = 3.0,
+                           join_as_channel: bool = True) -> None:
+        """Chủ động JOIN voice chat NGAY bằng 1 đoạn PCM im lặng ngắn, KHÔNG
+        cần đợi có tin thật để đọc. Dùng lúc restore sau restart khi
+        playback đang "playing" nhưng hàng đợi đang rỗng (xem
+        channel_manager.restore_from_state) — nếu không có bước này,
+        "Phát trực tiếp" phía Telegram chỉ bật lên khi có tin MỚI tới kích
+        hoạt play_pcm() lần đầu, có thể rất lâu sau khi deploy xong, dù
+        kênh thực chất đang ở trạng thái "đang on air" (playback=playing).
+
+        Đoạn im lặng ngắn (mặc định 3s) là đủ để trigger join — sau khi
+        phát hết, on_stream_end tự nhiên fire, NewsEngine thấy hàng đợi
+        rỗng thì chỉ log + chờ (hành vi bình thường, không tự leave call)."""
+        num_samples = int(PYTGCALLS_RATE * seconds)
+        silence_pcm = b"\x00\x00" * (num_samples * PYTGCALLS_CHANNELS)
+        await self.play_pcm(channel_id, silence_pcm, join_as_channel=join_as_channel)
+
     async def stop(self, channel_id: int) -> None:
         """Dừng phát + rời voice chat của channel_id (không ảnh hưởng các
         channel_id khác đang phát song song)."""

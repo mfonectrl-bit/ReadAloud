@@ -1,7 +1,12 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-07
-**Current version:** v0.3.12 (fix `_cmd_menu` gửi text tĩnh, không có
+**Current version:** v0.3.13 (fix "Phát trực tiếp" không bật ngay lúc
+deploy khi hàng đợi rỗng — thêm `VoiceManager.join_silent()`, gọi trong
+`restore_from_state()` nếu `playback="playing"` mà không có content để
+tự join qua đường thường. Xem CHANGELOG [0.3.13]. CHƯA deploy thử để xác
+nhận.
+Kế thừa v0.3.12: fix `_cmd_menu` gửi text tĩnh, không có
 "Đang đọc" — panel mới mở phải chờ tới track kế tiếp mới hiện đúng
 trạng thái; giờ dùng `cmd_status()` ngay khi mở. Xem CHANGELOG [0.3.12].
 ⚠️ CHƯA xác nhận được version code bro đang chạy thật trên Railway có
