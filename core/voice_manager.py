@@ -17,19 +17,23 @@ theo đúng version cài trên máy, chỉ phải sửa đúng file này, không
 chỗ khác. Đã pin version cụ thể trong requirements.txt — nếu nâng cấp version,
 kiểm tra lại đúng các lời gọi bên dưới trước.
 
-Cách phát: ghi PCM (đã convert 48kHz/stereo) ra file tạm, phát bằng
-MediaStream(file_path) — dùng file thay vì raw byte stream để tương thích
-rộng nhất giữa các phiên bản pytgcalls, và để tận dụng cơ chế on_stream_end
-có sẵn của thư viện cho việc tự động chuyển bài (mode sequential).
+Cách phát: ghi PCM (đã convert 48kHz/stereo) ra file tạm **.wav** (CÓ
+header WAV chuẩn — không phải .raw thô, xem chú thích trong play_pcm() lý
+do bắt buộc phải có header), phát bằng MediaStream(file_path) — dùng file
+thay vì raw byte stream để tương thích rộng nhất giữa các phiên bản
+pytgcalls, và để tận dụng cơ chế on_stream_end có sẵn của thư viện cho
+việc tự động chuyển bài (mode sequential).
 """
 import asyncio
 import os
 import tempfile
+import wave
 from typing import Callable, Optional
 
 from pytgcalls import PyTgCalls, filters as pytgcalls_filters
 from pytgcalls.types import MediaStream, GroupCallConfig
 
+from core.audio_convert import PYTGCALLS_RATE, PYTGCALLS_CHANNELS
 from logger import get_logger
 
 log = get_logger("voice_manager")
@@ -90,12 +94,27 @@ class VoiceManager:
         khoản cá nhân — nên bật cho use-case channel (ẩn danh tính cá nhân
         của account vận hành bot). Với group thường có thể để False.
         """
-        # Ghi ra file tạm .raw — MediaStream đọc trực tiếp PCM thô kèm tham
-        # số audio_parameters khớp định dạng đã convert ở audio_convert.py.
+        # Ghi ra file tạm .wav (CÓ header chuẩn WAV) — KHÔNG ghi .raw thô.
+        #
+        # ⚠️ Lý do bắt buộc phải có header (đã verify thật, không đoán):
+        # pytgcalls tự dựng lệnh `ffmpeg -i <path> ... -f s16le -ar 48000
+        # -ac 2 ... pipe:1` — nhưng cờ định dạng đó chỉ áp cho OUTPUT, ffmpeg
+        # KHÔNG được báo trước INPUT là PCM thô định dạng gì. Với file .raw
+        # không header, ffmpeg phải tự đoán codec — test thật (dựng đúng
+        # lệnh ffmpeg này với 1 file .raw mẫu) cho thấy ffmpeg đoán NHẦM
+        # thành codec "adpcm_dtk" (audio Dreamcast, không liên quan), sample
+        # rate/kênh sai theo → ra toàn tiếng rè/vỡ, đúng y hệt triệu chứng
+        # thật. Dùng module `wave` (built-in, không thêm dependency) ghi
+        # header WAV chuẩn 48kHz/16-bit/stereo → ffmpeg nhận diện đúng
+        # 100% (đã verify: convert ra lại khớp byte-for-byte với PCM gốc).
         self._cleanup_temp_file(channel_id)   # dọn file lượt trước nếu còn sót
-        fd, path = tempfile.mkstemp(suffix=".raw", prefix=f"nv_{channel_id}_")
-        with os.fdopen(fd, "wb") as f:
-            f.write(pcm_bytes)
+        fd, path = tempfile.mkstemp(suffix=".wav", prefix=f"nv_{channel_id}_")
+        os.close(fd)
+        with wave.open(path, "wb") as wf:
+            wf.setnchannels(PYTGCALLS_CHANNELS)
+            wf.setsampwidth(2)   # 16-bit = 2 byte/sample, khớp PYTGCALLS_SAMPLE_FMT "s16le"
+            wf.setframerate(PYTGCALLS_RATE)
+            wf.writeframes(pcm_bytes)
         self._active_files[channel_id] = path
 
         stream = MediaStream(path)
