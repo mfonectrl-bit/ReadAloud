@@ -170,7 +170,25 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             buttons=_menu_buttons(channel_id, mode, playback),
         )
 
-    async def _run_pick_background(engine, guid: str) -> None:
+    async def _refresh_menu_after(event, engine, channel_id) -> None:
+        """Cập nhật lại ĐÚNG message bảng điều khiển với trạng thái THẬT sau
+        khi 1 lệnh nền (play/resume/skip/pick) chạy xong — không có bước
+        này thì menu đứng mãi ở dòng tạm "Đang xử lý..."/"Đang đọc tin đã
+        chọn..." không bao giờ đổi, làm admin không biết lệnh đã xong hay
+        chưa (Zosh báo đúng vấn đề này qua ảnh chụp 2026-09-07)."""
+        try:
+            mode = await engine.state.get_mode()
+            playback = await engine.state.get_playback()
+            status = await engine.cmd_status()
+            await event.edit(status, buttons=_menu_buttons(channel_id, mode, playback))
+        except MessageNotModifiedError:
+            pass
+        except Exception:
+            # Message có thể đã bị admin bấm nút khác đè lên/xoá trong lúc
+            # lệnh nền còn chạy — bỏ qua an toàn, không phải lỗi nghiêm trọng.
+            pass
+
+    async def _run_pick_background(engine, guid: str, event, channel_id) -> None:
         try:
             await engine.play_selected(guid)
         except Exception:
@@ -178,6 +196,22 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             # (xem core/news_engine.py) — ở đây chỉ cần chặn lại để asyncio
             # không báo "Task exception was never retrieved" vô ích.
             pass
+        await _refresh_menu_after(event, engine, channel_id)
+
+    async def _run_cmd_background(coro, event, engine, channel_id) -> None:
+        """Chạy 1 lệnh engine CHẬM (play/resume/skip — có thể trigger TTS
+        đồng bộ bên trong play_next_sequential(), xem CHANGELOG bug
+        QueryIdInvalidError [0.3.10] và bản mở rộng cho play/resume/skip)
+        ở background, KHÔNG await trong _cmd_callback. Lỗi cụ thể (nếu có)
+        đã được _speak_item log + notify_cb báo qua DM rồi (news_engine.py)
+        — ở đây chỉ chặn lại để asyncio không báo "Task exception was
+        never retrieved" vô ích. Xong việc thì refresh lại menu với trạng
+        thái thật (xem _refresh_menu_after)."""
+        try:
+            await coro
+        except Exception:
+            pass
+        await _refresh_menu_after(event, engine, channel_id)
 
     @bot_client.on(events.CallbackQuery(pattern=rf"^{_CB_PREFIX}:"))
     async def _cmd_callback(event):
@@ -193,12 +227,36 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             await event.answer("Kênh không còn được quản lý.", alert=True)
             return
 
-        if action == "play" or action == "resume":
-            msg = await engine.cmd_resume() if action == "resume" else await engine.cmd_play()
+        if action in ("play", "resume", "skip"):
+            # Answer + edit NGAY LẬP TỨC — KHÔNG await cmd_play()/cmd_resume()/
+            # cmd_skip() ở đây. Cả 3 đều có thể gọi play_next_sequential() ->
+            # _speak_item() -> TTS đồng bộ (1-2 phút với bài dài) TRƯỚC KHI
+            # trả về, y hệt bug đã fix cho action "pick" ở [0.3.10] — lần
+            # trước chỉ fix mỗi "pick", sót 3 action này (log Railway thật
+            # 2026-09-07 xác nhận QueryIdInvalidError lặp lại y hệt, lần này
+            # ở "play"/"resume"). Chạy trong background; menu hiện tạm dòng
+            # "Đang xử lý...", rồi TỰ ĐỘNG cập nhật lại trạng thái thật khi
+            # xong (xem _refresh_menu_after — Zosh báo không biết lệnh đã
+            # chạy xong hay chưa vì thiếu bước này ở bản trước).
+            if action == "skip":
+                coro = engine.cmd_skip()
+            elif action == "resume":
+                coro = engine.cmd_resume()
+            else:
+                coro = engine.cmd_play()
+            asyncio.create_task(_run_cmd_background(coro, event, engine, channel_id))
+            msg = {"play": "▶️ Đang xử lý...", "resume": "▶️ Đang xử lý...",
+                   "skip": "⏭ Đang chuyển bài..."}[action]
+            await event.answer()
+            mode = await engine.state.get_mode()
+            playback = await engine.state.get_playback()
+            try:
+                await event.edit(msg, buttons=_menu_buttons(channel_id, mode, playback))
+            except MessageNotModifiedError:
+                pass
+            return
         elif action == "pause":
             msg = await engine.cmd_pause()
-        elif action == "skip":
-            msg = await engine.cmd_skip()
         elif action == "stop":
             msg = await engine.cmd_stop()
         elif action == "setmode":
@@ -235,7 +293,7 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             # trải nghiệm nút bấm "đứng hình" suốt thời gian đó. Chạy
             # play_selected() ở background task, lỗi bên trong (nếu có) đã có
             # notify_cb báo riêng qua DM (xem _speak_item trong news_engine.py).
-            asyncio.create_task(_run_pick_background(engine, extra))
+            asyncio.create_task(_run_pick_background(engine, extra, event, channel_id))
             msg = "🎧 Đang đọc tin đã chọn..."
             await event.answer()
             mode = await engine.state.get_mode()

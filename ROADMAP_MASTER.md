@@ -54,11 +54,46 @@
 - [ ] Giới hạn/gói dịch vụ nếu mở public (số kênh tối đa, tần suất đọc...).
 - [ ] Theo dõi chi phí TTS (tỷ lệ theo ký tự) nếu số lượng kênh/tin tăng.
 
+## Phase 4 — Tính năng dự kiến tiếp theo (Zosh xác nhận muốn làm, 2026-09-07)
+
+Chưa code, mới ghi lại ý để không quên. Thứ tự liệt kê KHÔNG phải thứ tự ưu
+tiên — cần bàn lại với Zosh trước khi bắt tay vào cái nào.
+
+- [ ] **Đọc tin "nóng" ngắt ngang** — hiện tin mới luôn xếp cuối hàng đợi,
+      đọc tuần tự lần lượt. Cần: (1) cách xác định tin nào là "nóng" (theo
+      emoji nguồn tự gắn sẵn như 🔴/❗, theo từ khoá, hay theo tag riêng?),
+      (2) hành vi ngắt: dừng ngay bài đang đọc giữa chừng hay đọc xong câu/
+      đoạn hiện tại rồi mới chen ngang, (3) sau khi đọc xong tin nóng có
+      quay lại đúng chỗ đang dở của bài bị ngắt hay bỏ qua luôn bài đó.
+- [ ] **Tóm tắt bài trước khi đọc** — thay vì đọc nguyên văn như hiện tại.
+      Cần quyết: tóm tắt toàn bộ bài luôn, hay chỉ tóm tắt nếu bài dài quá
+      1 ngưỡng nào đó (giữ đọc nguyên văn cho bài ngắn)? Dùng chung Gemini
+      key đang có hay cần thêm bước gọi API riêng (tốn thêm quota/tiền)?
+- [ ] **Lọc/ưu tiên tin khi quá tải** — hàng đợi dài quá nhanh so với tốc
+      độ đọc (log thật 2026-09-07: 6 tin trong 9 phút, đọc 1 tin ~1-2 phút
+      → không đuổi kịp nếu nhiều kênh/nguồn cùng đổ tin). Cần quyết tiêu
+      chí ưu tiên (theo nguồn, theo từ khoá, theo độ dài, theo thời gian
+      đăng...) và hành vi khi vượt `MAX_QUEUE_SIZE` (hiện tại: tự trim bài
+      CŨ NHẤT — có thể cần đổi thành trim bài ÍT QUAN TRỌNG NHẤT).
+- [ ] **Test đa kênh song song thật** — kiến trúc đã hỗ trợ từ đầu
+      (`ChannelManager`, xem Phase 1) nhưng CHƯA test thật với ≥2 kênh tin
+      khác nhau `/attach` cùng lúc trên cùng 1 account — cần xác nhận
+      không đá nhau khi cả 2 cùng có tin mới gần như đồng thời.
+- [ ] **Điều chỉnh tốc độ đọc / đổi giọng đọc** — giống tính năng `/speed`
+      đã có ở project "AI Voice Chat" (`gemini_live.py`/`session_manager.py`
+      bên đó, mặc định 1.3x). Cần quyết: tốc độ set theo TỪNG KÊNH hay
+      chung toàn bot? Đổi giọng đọc (nếu Gemini TTS hỗ trợ nhiều giọng) có
+      cần thiết hay chỉ cần chỉnh tốc độ là đủ?
+- [ ] **Phát nhạc nền / audio quảng cáo giữa lúc không có bản tin** — nhạc
+      nhẹ hoặc đoạn quảng cáo audio, phát xen kẽ khi hàng đợi rỗng (thay vì
+      im lặng hoàn toàn như hiện tại — xem `play_next_sequential()`: hết
+      hàng đợi chỉ log + thông báo DM, không phát gì cả). Cần quyết: (1)
+      nguồn nhạc/quảng cáo lấy từ đâu (upload sẵn file, hay link ngoài?),
+      (2) phát ngẫu nhiên hay theo playlist tuần tự, (3) khi có tin mới về
+      giữa lúc đang phát nhạc nền thì ngắt nhạc ngay hay đợi hết bài nhạc,
+      (4) có cần lặp lại nhạc nền liên tục hay chỉ phát 1 lượt rồi im lặng
+      tiếp tới khi có tin.
+
 ## Ý tưởng chưa quyết định, để đó
-- Tóm tắt bài trước khi đọc — HIỆN TẠI: không làm (Zosh quyết đọc nguyên
-  văn). Có thể xem lại nếu bài quá dài gây trải nghiệm mệt mỏi thật.
-- Lọc/ưu tiên tin theo mức độ quan trọng nếu 100+ nguồn đổ tin quá nhanh so
-  với tốc độ đọc — hiện MVP xử lý bằng `MAX_QUEUE_SIZE` (chỉ tự trim bài cũ
-  khi quá tải, chưa có ưu tiên thông minh).
-- Bot tự ngắt ngang đọc tin đang phát khi có tin "nóng" mới về hay xếp cuối
-  hàng đợi như bình thường — chưa quyết, hiện MVP xếp cuối hàng đợi.
+(Trống — 3 ý cũ ở đây đã chuyển thành mục chính thức ở Phase 4 phía trên:
+đọc tin nóng ngắt ngang, tóm tắt trước khi đọc, lọc/ưu tiên khi quá tải.)
