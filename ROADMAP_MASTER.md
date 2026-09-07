@@ -11,7 +11,10 @@
 - [ ] 🔴 Test thật: `/attach` 1 kênh của Zosh, nghe thử cả 2 mode.
 - [ ] 🔴 Test concurrency thật: 2 kênh của Zosh cùng lúc, xác nhận đọc
       song song không đá nhau (verify giả thuyết kiến trúc bằng thực tế).
-- [ ] 🔴 Verify ffmpeg có sẵn trên Railway build image.
+- [x] Verify ffmpeg có sẵn trên Railway build image — KHÔNG có sẵn (log
+      thật: `FileNotFoundError: 'ffmpeg'`), đã thêm `nixpacks.toml` để
+      Nixpacks cài qua Nix (xem CHANGELOG [0.3.4]). CẦN deploy lại để
+      xác nhận build log có cài `ffmpeg` thành công.
 - [x] Đối chiếu API `pytgcalls` thật đang cài với code trong
       `voice_manager.py`, sửa nếu version lệch — đã fix `on_stream_end` →
       `on_update(filters.stream_end())` ở v0.2.1 (crash-loop trên Railway).

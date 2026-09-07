@@ -18,7 +18,7 @@ import asyncio
 from typing import Optional
 
 from config import TTS_VOICE
-from core.audio_convert import pcm_to_pytgcalls
+from core.audio_convert import pcm_to_pytgcalls, AudioConvertError
 from core.state_store import StateStore
 from core.text_utils import build_reading_text
 from core.tts import GeminiTTS, TTSError
@@ -73,7 +73,7 @@ class NewsEngine:
             raw_pcm = await self.tts.synthesize(text, voice=TTS_VOICE)
             pcm_48k = await pcm_to_pytgcalls(raw_pcm)
             await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
-        except (TTSError, VoiceManagerError) as e:
+        except (TTSError, VoiceManagerError, AudioConvertError, OSError) as e:
             preview = item.get("text", "")[:60]
             log.error(f"[{self.channel_id}] Lỗi phát tin '{preview}': {e}")
             await self._notify(f"⚠️ Lỗi khi đọc tin \"{preview}\": {e}")

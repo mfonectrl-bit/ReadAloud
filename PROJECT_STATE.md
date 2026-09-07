@@ -1,9 +1,16 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-07
-**Current version:** v0.3.3 (chính thức pin `telethon==1.43.2` vào
-`requirements.txt` trong repo làm việc — trước đó chỉ là đề xuất, chưa
-ghi vào file; xem CHANGELOG [0.3.3]. Kế thừa v0.3.2: fix TTS 404 toàn bộ
+**Current version:** v0.3.4 (fix crash khi phát tin: container Railway
+thiếu binary `ffmpeg` hệ thống → `FileNotFoundError` unhandled văng lên
+`_cmd_callback`, bot không phát được tin nào dù TTS đã chạy xong. Thêm
+`nixpacks.toml` để Nixpacks cài `ffmpeg`; mở rộng except trong
+`_speak_item()` bắt thêm `AudioConvertError`/`OSError` để không còn
+unhandled exception nếu ffmpeg lỗi lần nữa. CHƯA verify build Railway
+thật sau khi thêm `nixpacks.toml` — xem CHANGELOG [0.3.4]. Kế thừa
+v0.3.3: chính thức pin `telethon==1.43.2` vào `requirements.txt` trong
+repo làm việc — trước đó chỉ là đề xuất, chưa ghi vào file; xem
+CHANGELOG [0.3.3]. Kế thừa v0.3.2: fix TTS 404 toàn bộ
 56 key — sai tên model `gemini-2.5-flash-tts` → đúng
 `gemini-2.5-flash-preview-tts`. Kế thừa v0.3.1: fix crash-loop
 `FloodWaitError` (persist `BOT_SESSION`). Xác nhận qua log thật:

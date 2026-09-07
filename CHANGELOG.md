@@ -2,6 +2,47 @@
 
 ---
 
+## [0.3.4] — 2026-09-07 — Fix crash phát tin: thiếu `ffmpeg` trên build image
+
+### Bug (từ log Railway thật)
+```
+File "/app/core/audio_convert.py", line 40, in pcm_to_pytgcalls
+    proc = await asyncio.create_subprocess_exec(...)
+FileNotFoundError: [Errno 2] No such file or directory: 'ffmpeg'
+```
+Xảy ra ngay lần đầu có tin trong hàng đợi + user bấm phát: TTS chạy xong
+(785806 bytes PCM) nhưng `pcm_to_pytgcalls()` gọi `ffmpeg` qua subprocess
+thì binary không tồn tại trong container → unhandled exception văng lên
+tận `_cmd_callback` (telethon_bot.py:210), bot không phát được tin nào.
+
+### Nguyên nhân
+Container Railway build bằng Nixpacks (provider Python mặc định) không
+cài sẵn `ffmpeg` — đây là dependency hệ thống, không nằm trong
+`requirements.txt` (pip). Rủi ro này đã được ghi nhận trước ở
+`ROADMAP_MASTER.md` (`🔴 Verify ffmpeg có sẵn trên Railway build image`)
+nhưng chưa từng được xử lý — repo thiếu file cấu hình build tương ứng.
+
+### Đã sửa
+- Thêm file `nixpacks.toml` (mới) ở root project:
+  ```toml
+  [phases.setup]
+  nixPkgs = ["ffmpeg"]
+  ```
+  → Railway sẽ cài `ffmpeg` vào build image qua Nix trước khi chạy app.
+- `core/news_engine.py` — mở rộng `except` trong `_speak_item()` để bắt
+  thêm `AudioConvertError` và `OSError` (bao gồm `FileNotFoundError`),
+  cùng nhóm xử lý với `TTSError`/`VoiceManagerError` hiện có (log lỗi +
+  báo cho admin qua DM + reset `now_playing`), thay vì để văng thành
+  unhandled exception lên tận Telethon dispatcher.
+
+### Chưa verify được
+Không có Railway thật trong sandbox để build lại và xác nhận Nixpacks
+đọc đúng `nixpacks.toml` + cài `ffmpeg` thành công. Cần deploy bản này
+và xem log build có dòng cài `ffmpeg` không, sau đó test lại đúng luồng
+gây lỗi (đẩy 1 tin vào hàng đợi, bấm phát) để xác nhận hết crash.
+
+---
+
 ## [0.3.3] — 2026-09-07 — Chính thức pin `telethon==1.43.2` vào requirements.txt
 
 ### Bối cảnh
