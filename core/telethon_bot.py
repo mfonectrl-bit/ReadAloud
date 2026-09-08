@@ -46,16 +46,33 @@ from logger import get_logger
 
 log = get_logger("telethon_bot")
 
-# ==================== FIX LỖI PYTGCALLS ATTRIBUTEERROR ====================
+# ==================== FIX LỖI PYTGCALLS TRIỆT ĐỂ ====================
 from pytgcalls.mtproto.bridged_client import BridgedClient
 
-def safe_chat_id(input_peer, readable=False):
+def safe_chat_id(self, input_peer, readable=False):
+    # Trường hợp 1: input_peer là số nguyên (int)
     if isinstance(input_peer, int):
         return -input_peer if readable else input_peer
-    return -input_peer.chat_id if readable else input_peer.chat_id
+        
+    # Trường hợp 2: input_peer là một đối tượng Peer của Telethon (PeerChannel, PeerChat, PeerUser)
+    if hasattr(input_peer, 'channel_id') and isinstance(input_peer.channel_id, int):
+        return -input_peer.channel_id if readable else input_peer.channel_id
+    if hasattr(input_peer, 'chat_id') and isinstance(input_peer.chat_id, int):
+        return -input_peer.chat_id if readable else input_peer.chat_id
+    if hasattr(input_peer, 'user_id') and isinstance(input_peer.user_id, int):
+        return -input_peer.user_id if readable else input_peer.user_id
 
+    # Trường hợp dự phòng nếu truyền vào đối tượng có sẵn thuộc tính chat_id
+    try:
+        return -input_peer.chat_id if readable else input_peer.chat_id
+    except Exception:
+        # Nếu tất cả đều thất bại, ép kiểu về chuỗi hoặc trả về chính nó để tránh crash
+        return input_peer
+
+# Ghi đè chính xác vào phương thức của Class
 BridgedClient.chat_id = safe_chat_id
 # =========================================================================
+
 
 _CB_PREFIX = "nv"   # newsvoice, để tránh đụng callback_data của app khác nếu lỡ chung bot account
 
