@@ -1,17 +1,23 @@
 # -*- coding: utf-8 -*-
 """
-core/tts.py — Gemini TTS (one-shot, KHÔNG dùng Gemini Live).
+core/tts.py — Gemini TTS.
 
-Vì sao KHÔNG dùng Gemini Live cho việc đọc tin:
-Live API là hội thoại 2 chiều real-time qua WebSocket, thiết kế cho use-case
-turn-taking (xem project "AI Voice Chat" — riêng việc ổn định hoá reconnect/
-turn-taking cho Live API đã tốn rất nhiều công sức). Đọc tin chỉ cần TEXT ->
-AUDIO 1 chiều, một request HTTP bình thường là đủ, đơn giản và ổn định hơn
-nhiều. Đây là quyết định kiến trúc quan trọng nhất của app này — xem thêm
-PROJECT_STATE.md.
+Có 2 đường:
+  1. synthesize() — REST generateContent (1 chiều, HTTP thường). Đơn giản,
+     ổn định, nhưng: (a) rate-limit thấp (model REST hiện ~3 request/phút),
+     (b) phải đợi TOÀN BỘ các đoạn (chunk) của 1 bài dài xong hết mới có
+     audio để phát → delay cộng dồn theo số đoạn (bug đã gặp: bài dài 3
+     đoạn phải đợi ~30s mới nghe được).
+  2. synthesize_chunk_live() — Gemini Live API (WebSocket), MỚI thêm để
+     giải quyết cả 2 vấn đề trên (xem CHANGELOG bug "delay 30s"): model
+     Live không giới hạn RPD (tham khảo project "VDDubb" đã dùng ổn định
+     thật), và mở kết nối RIÊNG cho TỪNG đoạn (không dùng 1 session dùng
+     chung nhiều đoạn) — cho phép NewsEngine chạy prefetch: vừa phát đoạn
+     hiện tại vừa synth NGẦM đoạn kế tiếp song song, gần như xoá hẳn
+     khoảng chờ giữa các đoạn (xem NewsEngine._speak_item()/on_stream_end()).
 
-API dùng: models/{model}:generateContent, responseModalities=["AUDIO"].
-Doc: https://ai.google.dev/gemini-api/docs/speech-generation
+API dùng: models/{model}:generateContent (REST) hoặc client.aio.live.connect
+(Live, qua SDK google-genai). Doc: https://ai.google.dev/gemini-api/docs/speech-generation
 Model hiện tại đang ở dạng PREVIEW (không SLA từ Google) — code có retry/xoay
 key nhưng KHÔNG có gì bù đắp được nếu Google tự đổi format response; nếu gặp
 lỗi liên tục, xem lại doc trước.
@@ -27,8 +33,10 @@ import itertools
 from typing import Optional
 
 import requests
+from google import genai
+from google.genai import types as genai_types
 
-from config import GEMINI_API_KEYS, TTS_MODEL, TTS_VOICE, TTS_MAX_CHARS_PER_CALL
+from config import GEMINI_API_KEYS, TTS_MODEL, TTS_VOICE, TTS_MAX_CHARS_PER_CALL, TTS_LIVE_MODEL
 from core.text_utils import chunk_text
 from logger import get_logger
 
@@ -57,12 +65,13 @@ class TTSError(Exception):
 
 
 class GeminiTTS:
-    def __init__(self, api_keys: Optional[list] = None, model: str = "", voice: str = ""):
+    def __init__(self, api_keys: Optional[list] = None, model: str = "", voice: str = "", live_model: str = ""):
         self.api_keys = api_keys or GEMINI_API_KEYS
         if not self.api_keys:
             raise TTSError("Chưa cấu hình GEMINI_API_KEYS/GEMINI_API_KEY trong env.")
         self.model = model or TTS_MODEL
         self.voice = voice or TTS_VOICE
+        self.live_model = live_model or TTS_LIVE_MODEL
         self._key_cycle = itertools.cycle(self.api_keys)
 
     def _call_sync(self, text: str, voice: str) -> bytes:
@@ -109,6 +118,61 @@ class GeminiTTS:
                 log.error(f"[TTS] {last_err}")
                 continue
         raise TTSError(f"Tất cả {len(self.api_keys)} key đều fail. Lỗi cuối: {last_err}")
+
+    async def synthesize_chunk_live(self, text_chunk: str, voice: str = "", accent: str = "") -> bytes:
+        """Tổng hợp giọng nói cho ĐÚNG 1 đoạn text (đã chia sẵn bởi caller,
+        xem text_utils.chunk_text — KHÔNG tự chia ở đây, khác với
+        synthesize()) qua Gemini Live API. Mở kết nối WebSocket RIÊNG cho
+        đoạn này (không dùng chung 1 session nhiều đoạn như project
+        "VDDubb" làm cho use-case dubbing của họ) — đơn giản hoá, và quan
+        trọng hơn: cho phép NewsEngine gọi hàm này CHẠY SONG SONG (đoạn kế
+        tiếp synth ngầm trong lúc đoạn hiện tại đang phát) mà không cần lo
+        khoá thứ tự giữa các đoạn qua chung 1 kết nối.
+
+        accent: chèn style instruction vào ĐẦU đoạn text (giống synthesize()
+        REST cũ) — mỗi đoạn 1 kết nối độc lập nên vẫn phải lặp lại
+        instruction ở từng đoạn để giữ accent nhất quán."""
+        text_chunk = _apply_accent(text_chunk, accent)
+        voice = voice or self.voice
+        last_err = None
+        for _ in range(len(self.api_keys)):
+            key = next(self._key_cycle)
+            try:
+                client = genai.Client(api_key=key)
+                live_config = genai_types.LiveConnectConfig(
+                    response_modalities=["AUDIO"],
+                    speech_config=genai_types.SpeechConfig(
+                        voice_config=genai_types.VoiceConfig(
+                            prebuilt_voice_config=genai_types.PrebuiltVoiceConfig(voice_name=voice)
+                        )
+                    ),
+                )
+                async with client.aio.live.connect(model=self.live_model, config=live_config) as session:
+                    await session.send_client_content(
+                        turns=genai_types.Content(role="user", parts=[genai_types.Part(text=text_chunk)]),
+                        turn_complete=True,
+                    )
+                    pcm_parts = []
+                    async for response in session.receive():
+                        sc = response.server_content
+                        if sc and sc.model_turn:
+                            for part in sc.model_turn.parts:
+                                data = getattr(getattr(part, "inline_data", None), "data", None)
+                                if data:
+                                    if isinstance(data, str):
+                                        data = base64.b64decode(data)
+                                    pcm_parts.append(data)
+                        if sc and sc.turn_complete:
+                            break
+                if pcm_parts:
+                    return b"".join(pcm_parts)
+                last_err = TTSError("Live API trả về audio rỗng.")
+                log.warning(f"[TTS/Live] Audio rỗng (key ...{key[-4:]}), thử key khác.")
+            except Exception as e:
+                last_err = e
+                log.warning(f"[TTS/Live] Lỗi (key ...{key[-4:]}): {type(e).__name__}: {e}")
+                continue
+        raise TTSError(f"Tất cả {len(self.api_keys)} key đều fail (Live API). Lỗi cuối: {last_err}")
 
     async def synthesize(self, text: str, voice: str = "", accent: str = "") -> bytes:
         """Chuyển text -> PCM bytes. Tự chia đoạn nếu text dài hơn
