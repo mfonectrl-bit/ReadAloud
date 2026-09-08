@@ -134,6 +134,14 @@ class GeminiTTS:
         instruction ở từng đoạn để giữ accent nhất quán."""
         text_chunk = _apply_accent(text_chunk, accent)
         voice = voice or self.voice
+        # Ép Live model đọc NGUYÊN VĂN — không tóm tắt, không hỏi lại.
+        # Live API là model hội thoại; thiếu instruction sẽ tự tóm tắt + hỏi.
+        read_prompt = (
+            "Read the following text aloud exactly, word for word. "
+            "Do not summarize, do not comment, do not ask questions, "
+            "do not add any extra words. Only speak the text:\n\n"
+            f"{text_chunk}"
+        )
         last_err = None
         for _ in range(len(self.api_keys)):
             key = next(self._key_cycle)
@@ -146,10 +154,20 @@ class GeminiTTS:
                             prebuilt_voice_config=genai_types.PrebuiltVoiceConfig(voice_name=voice)
                         )
                     ),
+                    system_instruction=genai_types.Content(
+                        parts=[genai_types.Part(
+                            text=(
+                                "You are a pure text-to-speech engine. "
+                                "Your only job is to read the given text aloud exactly, "
+                                "word for word. Never summarize, never paraphrase, "
+                                "never ask questions, never add commentary."
+                            )
+                        )]
+                    ),
                 )
                 async with client.aio.live.connect(model=self.live_model, config=live_config) as session:
                     await session.send_client_content(
-                        turns=genai_types.Content(role="user", parts=[genai_types.Part(text=text_chunk)]),
+                        turns=genai_types.Content(role="user", parts=[genai_types.Part(text=read_prompt)]),
                         turn_complete=True,
                     )
                     pcm_parts = []
@@ -174,6 +192,16 @@ class GeminiTTS:
                 continue
         raise TTSError(f"Tất cả {len(self.api_keys)} key đều fail (Live API). Lỗi cuối: {last_err}")
 
+    async def synthesize_chunk(self, text_chunk: str, voice: str = "", accent: str = "") -> bytes:
+        """REST generateContent cho ĐÚNG 1 đoạn (đã chia sẵn) — dùng cho
+        đọc tin nguyên văn (ổn định hơn Live dialog model). Live vẫn giữ
+        cho use-case streaming khi cần."""
+        text_chunk = _apply_accent(text_chunk, accent)
+        voice = voice or self.voice
+        loop = asyncio.get_running_loop()
+        fn = functools.partial(self._call_sync, text_chunk, voice)
+        return await loop.run_in_executor(None, fn)
+
     async def synthesize(self, text: str, voice: str = "", accent: str = "") -> bytes:
         """Chuyển text -> PCM bytes. Tự chia đoạn nếu text dài hơn
         TTS_MAX_CHARS_PER_CALL, nối các đoạn PCM lại (cùng sample rate/mono
@@ -187,12 +215,9 @@ class GeminiTTS:
         chunks = chunk_text(text, TTS_MAX_CHARS_PER_CALL)
         if not chunks:
             return b""
-        loop = asyncio.get_running_loop()
         pcm_parts = []
         for i, chunk in enumerate(chunks):
-            chunk_with_accent = _apply_accent(chunk, accent)
-            fn = functools.partial(self._call_sync, chunk_with_accent, voice or self.voice)
-            pcm = await loop.run_in_executor(None, fn)
+            pcm = await self.synthesize_chunk(chunk, voice=voice, accent=accent)
             pcm_parts.append(pcm)
             log.info(f"[TTS] Đoạn {i + 1}/{len(chunks)} xong ({len(pcm)} bytes PCM).")
         return b"".join(pcm_parts)

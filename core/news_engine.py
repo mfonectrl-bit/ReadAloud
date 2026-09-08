@@ -113,7 +113,7 @@ class NewsEngine:
           tự cố định — đã chốt với admin, xem CHANGELOG).
         Quyết định 1 LẦN cho cả bài (kể cả bài dài phải chia nhiều đoạn TTS)
         để giữ giọng nhất quán trong cùng 1 tin — xem _speak_item gọi hàm
-        này đúng 1 lần trước khi vào GeminiTTS.synthesize_chunk_live()."""
+        này đúng 1 lần trước khi vào TTS (REST ưu tiên, Live fallback)."""
         mode = cfg.get("mode", "auto")
         if mode == "single":
             s = cfg.get("single") or {}
@@ -151,10 +151,14 @@ class NewsEngine:
             self._prefetch_task = None
 
     async def _synth_and_convert(self, text_chunk: str, voice: str, accent: str, speed: float) -> bytes:
-        """TTS (Live API, 1 đoạn) + convert sang 48kHz PyTgCalls cần —
-        gộp 2 bước hay đi cùng nhau này để _kick_off_prefetch()/_speak_item()
-        gọi gọn 1 chỗ."""
-        raw_pcm = await self.tts.synthesize_chunk_live(text_chunk, voice=voice, accent=accent)
+        """TTS 1 đoạn + convert sang 48kHz PyTgCalls cần.
+        Ưu tiên REST (đọc nguyên văn ổn định). Fallback Live (đã có
+        system_instruction ép đọc nguyên văn) nếu REST fail."""
+        try:
+            raw_pcm = await self.tts.synthesize_chunk(text_chunk, voice=voice, accent=accent)
+        except TTSError as e:
+            log.warning(f"[{self.channel_id}] REST TTS fail, fallback Live: {e}")
+            raw_pcm = await self.tts.synthesize_chunk_live(text_chunk, voice=voice, accent=accent)
         return await pcm_to_pytgcalls(raw_pcm, speed=speed)
 
     # ── Phát 1 tin cụ thể (dùng chung cho cả 2 mode) ────────────────────
