@@ -145,6 +145,20 @@ class NewsEngine:
                 await self._notify("📭 Đã đọc hết tin trong hàng đợi — đang phát nhạc nền, "
                                     "sẽ tự ngắt để đọc ngay khi có tin mới.")
             else:
+                # Không có nhạc nền (tính năng tắt/hết nguồn) — bot vừa rời
+                # (hoặc chưa từng vào) voice chat, để vậy banner "Phát trực
+                # tiếp" sẽ TẮT và đứng im tới khi có tin MỚI thật sự tới,
+                # có thể rất lâu (Zosh báo: tắt máy đi ngủ là mất banner,
+                # không ai "Tham gia" nghe được). Chủ động join lại NGAY
+                # bằng đoạn im lặng ngắn — y hệt logic đã có sẵn lúc restart
+                # (xem channel_manager.restore_from_state), giờ áp dụng
+                # LUÔN mỗi khi hàng đợi cạn, không chỉ lúc restart.
+                try:
+                    await self.voice.join_silent(self.channel_id, seconds=60.0)
+                    log.info(f"[{self.channel_id}] Đã chủ động join lại voice chat "
+                             f"(giữ banner 'Phát trực tiếp' luôn bật) dù không có gì để phát.")
+                except Exception as e:
+                    log.warning(f"[{self.channel_id}] Không join lại được voice chat: {e}")
                 await self._notify("📭 Đã đọc hết tin trong hàng đợi — sẽ tự đọc tiếp khi có tin mới.")
             await self._refresh_panel(self.channel_id)
             return False
@@ -236,6 +250,26 @@ class NewsEngine:
         await self.state.set_mode(mode)
         label = "Đọc tuần tự" if mode == MODE_SEQUENTIAL else "Đọc bản tin được chọn"
         return f"✅ Đã đổi chế độ: {label}."
+
+    async def cmd_reconnect(self) -> str:
+        """Chủ động join lại voice chat NGAY LẬP TỨC — dùng khi banner
+        'Phát trực tiếp' biến mất (vd Telegram tự đóng phía server, hoặc
+        trước khi có fix tự động ở play_next_sequential()) mà không muốn
+        đợi tin mới hay nhạc nền tự trigger. KHÔNG đổi playback/hàng đợi
+        gì cả — chỉ đảm bảo voice chat đang mở để mọi người bấm 'Tham gia'
+        nghe được."""
+        if self.is_playing_music:
+            return "🎵 Đang phát nhạc nền rồi — không cần bật lại."
+        now_playing = await self.state.get_now_playing()
+        if now_playing:
+            return "▶️ Đang đọc tin rồi — không cần bật lại."
+        try:
+            if await self._play_background_music():
+                return "🎵 Đã bật lại 'Phát trực tiếp' — đang phát nhạc nền chờ tin mới."
+            await self.voice.join_silent(self.channel_id, seconds=60.0)
+            return "✅ Đã bật lại 'Phát trực tiếp' — mọi người bấm 'Tham gia' nghe được rồi."
+        except Exception as e:
+            return f"⚠️ Không bật lại được: {e}"
 
     async def cmd_status(self) -> str:
         mode = await self.state.get_mode()
