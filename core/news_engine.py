@@ -100,7 +100,10 @@ class NewsEngine:
         """Gọi từ telethon_bot.py mỗi khi channel/group có tin nhắn mới.
         Đẩy vào hàng đợi (dedup theo guid = message id), tự đọc luôn nếu
         đang ở mode sequential + playback đang "playing" mà không có bài
-        nào đang phát dở. Trả về 1 nếu tin được thêm mới, 0 nếu trùng/bỏ qua."""
+        nào đang phát dở. Trả về 1 nếu tin được thêm mới, 0 nếu trùng/bỏ qua.
+
+        QUAN TRỌNG: nếu đang chime/advancing/đang đọc — CHỈ enqueue, không
+        gọi play_next thêm (tránh race nhiều tin dồn → pop chồng → mất tin)."""
         item = {"guid": guid, "text": text}
         added = await self.state.queue_push_new_items([item])
         if not added:
@@ -108,25 +111,36 @@ class NewsEngine:
         log.info(f"[{self.channel_id}] +1 tin mới vào hàng đợi.")
         mode = await self.state.get_mode()
         playback = await self.state.get_playback()
-        if mode == MODE_SEQUENTIAL and playback == "playing":
-            now_playing = await self.state.get_now_playing()
-            if not now_playing:
-                if self._playing_music:
-                    # Tin mới về giữa lúc đang phát nhạc nền — NGẮT NGAY,
-                    # đọc tin liền. voice.stop() + chime đều fire on_stream_end
-                    # — giữ _playing_chime=True suốt đoạn chuyển tiếp tới khi
-                    # play_next bắt đầu đọc tin thật (tránh mất tin / chỉ nghe chime).
-                    log.info(f"[{self.channel_id}] Tin mới về giữa lúc phát nhạc nền — ngắt nhạc, đọc tin ngay.")
-                    self._playing_music = False
-                    self._playing_chime = True
-                    try:
-                        await self.voice.stop(self.channel_id)
-                        await self._play_transition_chime()
-                        await self.play_next_sequential()
-                    finally:
-                        self._playing_chime = False
-                    return added
+        if mode != MODE_SEQUENTIAL or playback != "playing":
+            return added
+
+        # Đang đọc / đang chuyển bài → chỉ xếp hàng, stream_end sẽ lấy tiếp.
+        if self._advancing or self._playing_chime:
+            log.info(f"[{self.channel_id}] Đang advancing/chime — chỉ xếp hàng, không play_next chồng.")
+            return added
+        now_playing = await self.state.get_now_playing()
+        if now_playing:
+            return added
+
+        # Idle (hoặc đang nhạc nền): một task duy nhất bắt đầu đọc.
+        self._advancing = True
+        try:
+            if self._playing_music:
+                log.info(f"[{self.channel_id}] Tin mới về giữa lúc phát nhạc nền — ngắt nhạc, đọc tin ngay.")
+                self._playing_music = False
+                self._playing_chime = True
+                try:
+                    await self.voice.stop(self.channel_id)
+                    await self._play_transition_chime()
+                    await self.play_next_sequential()
+                finally:
+                    self._playing_chime = False
+            else:
                 await self.play_next_sequential()
+        except Exception as e:
+            log.error(f"[{self.channel_id}] Lỗi bắt đầu đọc sau tin mới: {e}")
+        finally:
+            self._advancing = False
         return added
 
     @staticmethod
@@ -337,6 +351,54 @@ class NewsEngine:
             log.error(f"[{self.channel_id}] Lỗi phát nhạc nền: {e}")
             return False
 
+    async def _pop_coalesced_from_queue(self) -> Optional[dict]:
+        """Lấy tin đầu queue; nếu còn tin phía sau thì GỘP text (cách nhau
+        bằng xuống dòng) tới giới hạn ký tự — đọc liên tục, không bỏ tin
+        khi dồn 4–5 tin một lúc.
+
+        Giới hạn ~3x TTS_MAX_CHARS_PER_CALL để vẫn chia đoạn TTS bình thường
+        mà không tạo một bài quá dài một lần pop."""
+        first = await self.state.queue_pop_next()
+        if not first:
+            return None
+        texts = [first.get("text") or ""]
+        guids = [str(first.get("guid") or "")]
+        limit = max(TTS_MAX_CHARS_PER_CALL * 3, 4000)
+        total = len(texts[0])
+        merged = 0
+        while True:
+            qlen = await self.state.queue_len()
+            if qlen <= 0:
+                break
+            nxt = await self.state.queue_pop_next()
+            if not nxt:
+                break
+            t = nxt.get("text") or ""
+            if total + len(t) + 2 > limit:
+                # Trả lại tin không gộp được — đẩy lại queue (cuối; chấp nhận
+                # lệch thứ tự nhẹ nếu không có queue_push_front).
+                try:
+                    if hasattr(self.state, "queue_push_front"):
+                        await self.state.queue_push_front(nxt)
+                    else:
+                        await self.state.queue_push_new_items([nxt])
+                except Exception as e:
+                    log.warning(f"[{self.channel_id}] Không trả lại tin thừa khi gộp: {e}")
+                break
+            texts.append(t)
+            guids.append(str(nxt.get("guid") or ""))
+            total += len(t) + 2
+            merged += 1
+        if merged:
+            log.info(f"[{self.channel_id}] Gộp {merged + 1} tin thành 1 lượt đọc ({total} ký tự).")
+            return {
+                "guid": "+".join(guids),
+                "text": "\n\n".join(texts),
+                "merged": True,
+                "merged_count": merged + 1,
+            }
+        return first
+
     async def _play_prefetched_next_item(self) -> bool:
         """Phát tin đã prefetch (PCM đoạn 1 sẵn) — rút ngắn khoảng nghỉ giữa 2 tin."""
         item = self._next_item
@@ -380,7 +442,7 @@ class NewsEngine:
         Nếu đã prefetch tin kế sẵn → phát ngay, không chờ TTS."""
         if self._next_item is not None and self._next_item_task is not None:
             return await self._play_prefetched_next_item()
-        item = await self.state.queue_pop_next()
+        item = await self._pop_coalesced_from_queue()
         if not item:
             await self.state.set_now_playing(None)
             # KHÔNG set_playback("idle") ở đây — nếu đang "playing" thì phải
