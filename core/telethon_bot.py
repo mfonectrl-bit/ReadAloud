@@ -46,6 +46,17 @@ from logger import get_logger
 
 log = get_logger("telethon_bot")
 
+# ==================== FIX LỖI PYTGCALLS ATTRIBUTEERROR ====================
+from pytgcalls.mtproto.bridged_client import BridgedClient
+
+def safe_chat_id(input_peer, readable=False):
+    if isinstance(input_peer, int):
+        return -input_peer if readable else input_peer
+    return -input_peer.chat_id if readable else input_peer.chat_id
+
+BridgedClient.chat_id = safe_chat_id
+# =========================================================================
+
 _CB_PREFIX = "nv"   # newsvoice, để tránh đụng callback_data của app khác nếu lỡ chung bot account
 
 
