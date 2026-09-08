@@ -49,6 +49,8 @@
       khi vừa mở, kể cả lúc mở giữa chừng 1 track đang phát dở.
 - [ ] 🔴 Deploy v0.3.13, xác nhận "Phát trực tiếp" bật NGAY sau restart
       kể cả khi hàng đợi đang rỗng lúc đó (không cần đợi tin mới tới).
+- [ ] 🔴 Deploy v0.3.14, xác nhận app không còn crash khi Telegram sự cố
+      phía server (retry + log cảnh báo, không restart liên tục).
 - [ ] 🟡 `AttributeError: 'int' object has no attribute 'chat_id'` (log
       2026-09-07, lặp lại nhiều lần) — ĐÃ xác nhận KHÔNG phải do pin
       `ntgcalls==3.0.0b4` sai (log mới nhất in đúng

@@ -109,19 +109,4 @@ def _load_admin_ids() -> set:
 
 ADMIN_USER_IDS = _load_admin_ids()
 
-# ── Nhạc nền phát khi hàng đợi rỗng ──────────────────────────────────────
-# Phát ngẫu nhiên xen giữa lúc chờ tin mới, tự ngắt ngay khi có tin về (xem
-# core/background_music.py + core/news_engine.py). Để TRỐNG CẢ 2 biến dưới
-# = tắt hẳn tính năng, hành vi y hệt trước khi có tính năng này (im lặng
-# chờ tin mới, không đổi gì).
-BGMUSIC_DIR = _env("BGMUSIC_DIR", "music")   # thư mục chứa file .mp3/.wav local, kèm sẵn trong project
-
-
-def _load_bgmusic_urls() -> list:
-    raw = _env("BGMUSIC_URLS")
-    return [u.strip() for u in raw.split(",") if u.strip()]
-
-
-BGMUSIC_URLS = _load_bgmusic_urls()
-
 LOG_LEVEL = _env("LOG_LEVEL", "INFO")

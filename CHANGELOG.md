@@ -2,6 +2,50 @@
 
 ---
 
+## [0.3.14] — 2026-09-08 — Fix crash khi Telegram sự cố phía server
+
+### Bối cảnh
+Telegram gặp sự cố toàn cầu sáng 8/9/2026 (verify qua tin tức thật —
+Singapore, Indonesia... nhiều nguồn báo cùng lúc, đúng khung giờ log).
+Bro gửi log lỗi kèm hướng khắc phục tham khảo (không khớp hoàn toàn cấu
+trúc code thật) — tự viết lại theo đúng code hiện có.
+
+### Bug (log thật)
+```
+RpcCallFailError: Telegram is having internal issues, please try again
+later. (caused by GetStateRequest)
+... (lặp lại 6 lần liên tiếp, cách nhau ~2s — Telethon tự retry nội bộ)
+ValueError: Request was unsuccessful 6 time(s)
+  File "main.py", line 69, in async_main
+    await bot_client.start(bot_token=config.BOT_TOKEN)
+```
+`bot_client.start()` chỉ bắt `FloodWaitError`, KHÔNG bắt `RpcCallFailError`
+/`ValueError` — nên khi Telegram lỗi phía server, sau khi Telethon tự thử
+nội bộ 6 lần đều fail, `ValueError` propagate lên KHÔNG được bắt → crash
+toàn app → Railway restart ngay → lặp lại chu kỳ ~17s/lần liên tục hàng
+chục phút (đúng thời lượng sự cố Telegram thật).
+
+### Đã sửa (`main.py`, đúng 1 file)
+Thêm `_login_with_retry()`: bắt cả `FloodWaitError` (chờ đúng
+`e.seconds`) lẫn `(RpcCallFailError, ValueError, ConnectionError,
+OSError)` (lỗi tạm thời phía server — backoff tăng dần 5s→60s, retry
+**vô hạn**, không giới hạn số lần). Áp dụng cho CẢ 2 lần login (userbot
+`client.start()` VÀ bot điều khiển `bot_client.start()`) — trước đó
+userbot hoàn toàn không có bảo vệ gì.
+
+Chủ động KHÔNG giới hạn số lần retry (khác với đoạn code tham khảo bro
+gửi, dùng `max_retries=5` rồi bỏ cuộc) — sự cố toàn cục phía Telegram có
+thể kéo dài rất lâu, giới hạn cứng sẽ chỉ trì hoãn crash-loop chứ không
+giải quyết tận gốc.
+
+### Chưa verify được
+Chưa deploy thử thật để xác nhận hết crash khi Telegram còn đang sự cố
+(sự cố tại thời điểm viết vẫn chưa rõ đã hết hẳn chưa). Đề nghị bro
+deploy và theo dõi — nếu Telegram vẫn lỗi, app giờ phải chỉ log cảnh báo
+lặp lại + tự retry, KHÔNG crash/restart liên tục nữa.
+
+---
+
 ## [0.3.13] — 2026-09-07 — Fix: "Phát trực tiếp" không kích hoạt ngay lúc deploy
 
 ### Yêu cầu

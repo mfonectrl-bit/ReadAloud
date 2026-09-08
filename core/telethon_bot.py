@@ -96,7 +96,6 @@ def _menu_buttons(channel_id: int, mode: str, playback: str):
         [mode_btn],
         [Button.inline("📃 Danh sách tin chưa đọc", _cb("list", channel_id))],
         [Button.inline("ℹ️ Status", _cb("status", channel_id)), Button.inline("⏹ Stop", _cb("stop", channel_id))],
-        [Button.inline("🔄 Bật lại Phát trực tiếp", _cb("reconnect", channel_id))],
     ]
 
 
@@ -258,30 +257,26 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             await event.answer("Kênh không còn được quản lý.", alert=True)
             return
 
-        if action in ("play", "resume", "skip", "reconnect"):
+        if action in ("play", "resume", "skip"):
             # Answer + edit NGAY LẬP TỨC — KHÔNG await cmd_play()/cmd_resume()/
-            # cmd_skip()/cmd_reconnect() ở đây. Cả 3 lệnh đầu có thể gọi
-            # play_next_sequential() -> _speak_item() -> TTS đồng bộ (1-2
-            # phút với bài dài) TRƯỚC KHI trả về, y hệt bug đã fix cho
-            # action "pick" ở [0.3.10] — lần trước chỉ fix mỗi "pick", sót
-            # 3 action này (log Railway thật 2026-09-07 xác nhận
-            # QueryIdInvalidError lặp lại y hệt, lần này ở "play"/"resume").
-            # "reconnect" tuy không TTS nhưng vẫn gọi network tới Telegram
-            # (join_silent) — xếp chung cho chắc, tránh lặp lại đúng bug
-            # này nếu mạng chậm bất chợt. Chạy trong background; menu hiện
-            # tạm dòng "Đang xử lý...", rồi TỰ ĐỘNG cập nhật lại trạng thái
-            # thật khi xong (xem _refresh_menu_after).
+            # cmd_skip() ở đây. Cả 3 đều có thể gọi play_next_sequential() ->
+            # _speak_item() -> TTS đồng bộ (1-2 phút với bài dài) TRƯỚC KHI
+            # trả về, y hệt bug đã fix cho action "pick" ở [0.3.10] — lần
+            # trước chỉ fix mỗi "pick", sót 3 action này (log Railway thật
+            # 2026-09-07 xác nhận QueryIdInvalidError lặp lại y hệt, lần này
+            # ở "play"/"resume"). Chạy trong background; menu hiện tạm dòng
+            # "Đang xử lý...", rồi TỰ ĐỘNG cập nhật lại trạng thái thật khi
+            # xong (xem _refresh_menu_after — Zosh báo không biết lệnh đã
+            # chạy xong hay chưa vì thiếu bước này ở bản trước).
             if action == "skip":
                 coro = engine.cmd_skip()
             elif action == "resume":
                 coro = engine.cmd_resume()
-            elif action == "reconnect":
-                coro = engine.cmd_reconnect()
             else:
                 coro = engine.cmd_play()
             asyncio.create_task(_run_cmd_background(coro, event, engine, channel_id))
             msg = {"play": "▶️ Đang xử lý...", "resume": "▶️ Đang xử lý...",
-                   "skip": "⏭ Đang chuyển bài...", "reconnect": "🔄 Đang bật lại..."}[action]
+                   "skip": "⏭ Đang chuyển bài..."}[action]
             await event.answer()
             mode = await engine.state.get_mode()
             playback = await engine.state.get_playback()

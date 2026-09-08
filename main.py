@@ -10,11 +10,10 @@ import asyncio
 import sys
 
 from telethon import TelegramClient
-from telethon.errors import FloodWaitError
+from telethon.errors import FloodWaitError, RpcCallFailError
 from telethon.sessions import StringSession
 
 import config
-from core.background_music import BackgroundMusicLibrary
 from core.channel_manager import ChannelManager
 from core.telethon_bot import register_handlers
 from core.tts import GeminiTTS
@@ -22,6 +21,39 @@ from core.voice_manager import VoiceManager
 from logger import get_logger
 
 log = get_logger("main")
+
+
+async def _login_with_retry(start_coro_factory, label: str) -> None:
+    """Gọi start_coro_factory() (vd client.start / bot_client.start) — tự
+    retry với backoff tăng dần nếu gặp lỗi TẠM THỜI phía Telegram, thay vì
+    để crash toàn app.
+
+    2 loại lỗi tạm thời cần bắt riêng:
+    - FloodWaitError: Telegram yêu cầu chờ đúng e.seconds giây (xem
+      CHANGELOG bug crash-loop trước — đã xử lý từ lâu).
+    - RpcCallFailError / ValueError("Request was unsuccessful N time(s)") /
+      ConnectionError / OSError: lỗi phía SERVER Telegram (không phải do
+      code) — Telethon tự retry NỘI BỘ 6 lần trước khi raise ValueError
+      này, nếu không bắt ở đây thì crash toàn app, Railway restart ngay,
+      lặp lại vô hạn (xem sự cố Telegram toàn cầu 2026-09-08, log thật).
+      KHÔNG giới hạn số lần thử (không dùng max_retries cố định) — sự cố
+      phía Telegram có thể kéo dài hàng chục phút, thà chờ với backoff còn
+      hơn crash-loop liên tục."""
+    delay = 5.0
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            await start_coro_factory()
+            return
+        except FloodWaitError as e:
+            log.error(f"[Telethon] {label} dính FloodWait, chờ {e.seconds}s rồi thử lại...")
+            await asyncio.sleep(e.seconds)
+        except (RpcCallFailError, ValueError, ConnectionError, OSError) as e:
+            log.error(f"[Telethon] {label} lỗi kết nối (lần {attempt}, khả năng do Telegram "
+                      f"đang sự cố phía server, không phải lỗi code): {e}. Thử lại sau {delay:.0f}s...")
+            await asyncio.sleep(delay)
+            delay = min(delay * 1.5, 60.0)
 
 
 def _check_config() -> bool:
@@ -51,7 +83,7 @@ async def async_main() -> None:
         config.TELEGRAM_API_ID,
         config.TELEGRAM_API_HASH,
     )
-    await client.start()
+    await _login_with_retry(client.start, "Userbot")
     me = await client.get_me()
     log.info(f"[Telethon] Đăng nhập thành công: {me.first_name} (id={me.id})")
 
@@ -65,15 +97,9 @@ async def async_main() -> None:
         config.TELEGRAM_API_ID,
         config.TELEGRAM_API_HASH,
     )
-    try:
-        await bot_client.start(bot_token=config.BOT_TOKEN)
-    except FloodWaitError as e:
-        # Không crash toàn app — nếu không, platform sẽ restart container
-        # ngay lập tức, gọi lại ImportBotAuthorizationRequest trong lúc
-        # đang bị khoá và tự tạo vòng lặp crash-loop vô hạn (xem CHANGELOG).
-        log.error(f"[Telethon] Bot điều khiển dính FloodWait, chờ {e.seconds}s rồi thử lại...")
-        await asyncio.sleep(e.seconds)
-        await bot_client.start(bot_token=config.BOT_TOKEN)
+    await _login_with_retry(
+        lambda: bot_client.start(bot_token=config.BOT_TOKEN), "Bot điều khiển"
+    )
     bot_me = await bot_client.get_me()
     log.info(f"[Telethon] Bot điều khiển đăng nhập thành công: @{bot_me.username} (id={bot_me.id})")
     if not config.BOT_SESSION:
@@ -91,9 +117,8 @@ async def async_main() -> None:
         tts = GeminiTTS()
         voice = VoiceManager(client)
         await voice.start()
-        music = BackgroundMusicLibrary()
 
-        channels = ChannelManager(store, tts, voice, music_library=music)
+        channels = ChannelManager(store, tts, voice)
         register_handlers(client, bot_client, channels, config.ADMIN_USER_IDS)
 
         restored = await channels.restore_from_state()

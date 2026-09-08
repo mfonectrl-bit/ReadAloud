@@ -1,7 +1,12 @@
 # PROJECT STATE — News Voice Bot
 
-**Last updated:** 2026-09-07
-**Current version:** v0.3.13 (fix "Phát trực tiếp" không bật ngay lúc
+**Last updated:** 2026-09-08
+**Current version:** v0.3.14 (fix crash khi Telegram sự cố phía server —
+thêm `_login_with_retry()` bắt `RpcCallFailError`/`ValueError`/
+`ConnectionError`/`OSError` với backoff vô hạn cho cả 2 lần login, không
+chỉ `FloodWaitError` như trước. Xem CHANGELOG [0.3.14]. CHƯA deploy thử
+để xác nhận (Telegram đang sự cố toàn cầu tại thời điểm fix, 8/9/2026).
+Kế thừa v0.3.13: fix "Phát trực tiếp" không bật ngay lúc
 deploy khi hàng đợi rỗng — thêm `VoiceManager.join_silent()`, gọi trong
 `restore_from_state()` nếu `playback="playing"` mà không có content để
 tự join qua đường thường. Xem CHANGELOG [0.3.13]. CHƯA deploy thử để xác
