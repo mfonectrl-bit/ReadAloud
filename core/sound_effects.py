@@ -7,8 +7,7 @@ giới hạn dung lượng build image Render/Railway).
 
 Sinh thẳng ở đúng sample rate/channels PyTgCalls cần (48kHz stereo s16le)
 nên dùng ngay với VoiceManager.play_pcm(), KHÔNG cần qua
-core/audio_convert.py (khác với PCM từ TTS — nguồn đó là 24kHz mono, phải
-resample).
+core/audio_convert.py.
 """
 import array
 import math
@@ -19,7 +18,7 @@ PYTGCALLS_CHANNELS = 2
 
 def _tone_samples(freq: float, duration_s: float, sample_rate: int,
                   amplitude: float = 0.45, fade_s: float = 0.012) -> list:
-    """1 tiếng sine đơn, có fade in/out để tránh click."""
+    """1 tiếng sine đơn, có fade in/out để tránh click/pôp âm thanh."""
     n = int(sample_rate * duration_s)
     fade = max(1, int(sample_rate * fade_s))
     samples = []
@@ -29,7 +28,7 @@ def _tone_samples(freq: float, duration_s: float, sample_rate: int,
             env = i / fade
         elif i > n - fade:
             env = (n - i) / fade
-        # Thêm harmonic nhẹ (octave) cho "dày" hơn, dễ nghe trên loa yếu
+        # Thêm harmonic nhẹ (octave) cho âm thanh "dày" và ấm hơn
         fundamental = math.sin(2 * math.pi * freq * i / sample_rate)
         harmonic = 0.25 * math.sin(2 * math.pi * freq * 2 * i / sample_rate)
         val = amplitude * env * (fundamental + harmonic)
@@ -38,10 +37,12 @@ def _tone_samples(freq: float, duration_s: float, sample_rate: int,
 
 
 def _silence(duration_s: float, sample_rate: int) -> list:
+    """Sinh khoảng lặng (silence)."""
     return [0] * int(sample_rate * duration_s)
 
 
 def _to_stereo_pcm(mono: list, channels: int) -> bytes:
+    """Chuyển mảng sample Mono thành chuỗi Bytes Stereo s16le."""
     buf = array.array("h")
     for s in mono:
         for _ in range(channels):
@@ -49,21 +50,23 @@ def _to_stereo_pcm(mono: list, channels: int) -> bytes:
     return buf.tobytes()
 
 
-def generate_ping_pong_pcm(sample_rate: int = PYTGCALLS_RATE,
-                            channels: int = PYTGCALLS_CHANNELS) -> bytes:
-    """Giữ tên cũ cho tương thích — giờ gọi news stinger."""
-    return generate_news_stinger_pcm(sample_rate=sample_rate, channels=channels)
-
-
 def generate_news_stinger_pcm(sample_rate: int = PYTGCALLS_RATE,
                                channels: int = PYTGCALLS_CHANNELS) -> bytes:
-    """PCM s16le ~0.7s — 2 nốt rõ (E5→G5), fade sạch, không bip đuôi.
-
-    Tránh stinger 3 nốt cũ dễ nghe như 'chuông + bip nhỏ' trước khi đọc tin.
+    """PCM s16le ~0.5s — 3 nốt bíp rõ ràng (C5 -> E5 -> G5) ngắt quãng chuẩn,
+    không bị cụt và không tạo tiếng bíp thừa.
     """
-    n1 = _tone_samples(659.25, 0.22, sample_rate, amplitude=0.48)
-    gap = _silence(0.06, sample_rate)
-    n2 = _tone_samples(783.99, 0.35, sample_rate, amplitude=0.55)
+    n1 = _tone_samples(523.25, 0.09, sample_rate, amplitude=0.45)  # Nốt C5
+    gap1 = _silence(0.04, sample_rate)
+    n2 = _tone_samples(659.25, 0.09, sample_rate, amplitude=0.48)  # Nốt E5
+    gap2 = _silence(0.04, sample_rate)
+    n3 = _tone_samples(783.99, 0.18, sample_rate, amplitude=0.52)  # Nốt G5
     tail = _silence(0.05, sample_rate)
-    mono = n1 + gap + n2 + tail
+
+    mono = n1 + gap1 + n2 + gap2 + n3 + tail
     return _to_stereo_pcm(mono, channels)
+
+
+def generate_ping_pong_pcm(sample_rate: int = PYTGCALLS_RATE,
+                            channels: int = PYTGCALLS_CHANNELS) -> bytes:
+    """Alias giữ tên cũ cho tương thích với code legacy nếu có gọi."""
+    return generate_news_stinger_pcm(sample_rate=sample_rate, channels=channels)
