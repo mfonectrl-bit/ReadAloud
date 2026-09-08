@@ -20,6 +20,7 @@ from typing import Optional
 
 from config import TTS_VOICE, VALID_VOICES, TTS_MAX_CHARS_PER_CALL
 from core.audio_convert import pcm_to_pytgcalls, AudioConvertError
+from core.sound_effects import generate_ping_pong_pcm
 from core.state_store import StateStore
 from core.text_utils import build_reading_text, chunk_text
 from core.tts import GeminiTTS, TTSError
@@ -99,6 +100,7 @@ class NewsEngine:
                     log.info(f"[{self.channel_id}] Tin mới về giữa lúc phát nhạc nền — ngắt nhạc, đọc tin ngay.")
                     self._playing_music = False
                     await self.voice.stop(self.channel_id)
+                    await self._play_transition_chime()
                 await self.play_next_sequential()
         return added
 
@@ -189,6 +191,22 @@ class NewsEngine:
             raise
         self._kick_off_prefetch()
         await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
+
+    async def _play_transition_chime(self) -> None:
+        """Phát tiếng "ping-pong" ngắn (~0.35s) báo hiệu đang chuyển từ
+        NHẠC NỀN sang ĐỌC TIN — CHỈ đúng khoảnh khắc chuyển tiếp này (đã
+        chốt với admin: KHÔNG phát ping-pong giữa các bản tin với nhau,
+        chỉ lúc nhạc->tin). Chờ đúng thời gian tiếng chuông phát xong rồi
+        mới gọi phát tin — vì play_pcm() không tự block tới khi phát xong
+        (chỉ start rồi return ngay, việc "phát xong" báo qua on_stream_end
+        callback riêng), gọi play_pcm() lần nữa ngay lập tức sẽ CẮT NGANG
+        âm thanh đang phát dở chứ không phát nối tiếp nhau."""
+        try:
+            chime_pcm = generate_ping_pong_pcm()
+            await self.voice.play_pcm(self.channel_id, chime_pcm, join_as_channel=True)
+            await asyncio.sleep(0.4)   # nhỉnh hơn ~0.35s thật, tránh cắt đuôi tiếng chuông
+        except Exception as e:
+            log.warning(f"[{self.channel_id}] Không phát được tiếng chuyển tiếp nhạc->tin: {e}")
 
     async def _play_background_music(self) -> bool:
         """Thử phát 1 bài nhạc nền ngẫu nhiên. Trả False ngay (không làm
@@ -301,6 +319,7 @@ class NewsEngine:
             # phát nền tiếp (lặp vô hạn cho tới khi có tin, đúng yêu cầu).
             qlen = await self.state.queue_len()
             if qlen > 0:
+                await self._play_transition_chime()
                 await self.play_next_sequential()
             else:
                 await self._play_background_music()
