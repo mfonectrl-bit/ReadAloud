@@ -135,6 +135,24 @@ class VoiceManager:
                 f"hoặc account có quyền tự bật voice chat không."
             ) from e
 
+    async def play_file(self, channel_id: int, file_path: str,
+                         join_as_channel: bool = True) -> None:
+        """Phát trực tiếp 1 file audio ĐÃ CÓ SẴN TRÊN ĐĨA (mp3/wav/...) —
+        KHÁC với play_pcm(): file này vốn đã có header đúng chuẩn, ffmpeg
+        tự nhận diện được, không cần tự ghi file .wav tạm như play_pcm().
+        Dùng cho nhạc nền/quảng cáo — xem core/background_music.py. File
+        này KHÔNG bị xoá sau khi phát xong (khác file tạm của play_pcm())
+        vì đây là file nguồn cố định, có thể dùng lại nhiều lần."""
+        stream = MediaStream(file_path)
+        try:
+            cfg = GroupCallConfig(join_as=channel_id) if join_as_channel else None
+            await self._app.play(channel_id, stream, config=cfg)
+            log.info(f"[{channel_id}] Đang phát file nhạc nền: {os.path.basename(file_path)}")
+        except Exception as e:
+            raise VoiceManagerError(
+                f"Không phát được file nhạc nền '{file_path}' vào channel {channel_id}: {e}"
+            ) from e
+
     async def join_silent(self, channel_id: int, seconds: float = 3.0,
                            join_as_channel: bool = True) -> None:
         """Chủ động JOIN voice chat NGAY bằng 1 đoạn PCM im lặng ngắn, KHÔNG

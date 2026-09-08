@@ -15,10 +15,11 @@ log = get_logger("channel_manager")
 
 
 class ChannelManager:
-    def __init__(self, store: StateStore, tts: GeminiTTS, voice: VoiceManager):
+    def __init__(self, store: StateStore, tts: GeminiTTS, voice: VoiceManager, music_library=None):
         self.store = store
         self.tts = tts
         self.voice = voice
+        self.music = music_library   # BackgroundMusicLibrary hoặc None (tính năng tắt)
         self._engines: Dict[int, NewsEngine] = {}
         self._panel_refresh_cb = None
         self.voice.set_stream_end_callback(self._on_stream_end)
@@ -42,7 +43,8 @@ class ChannelManager:
         engine = self._engines.get(channel_id)
         if not engine:
             engine = NewsEngine(channel_id, self.store, self.tts, self.voice,
-                                 notify_cb=notify_cb, panel_refresh_cb=self._panel_refresh_cb)
+                                 notify_cb=notify_cb, panel_refresh_cb=self._panel_refresh_cb,
+                                 music=self.music)
             self._engines[channel_id] = engine
             log.info(f"[{channel_id}] NewsEngine mới được tạo (tổng {len(self._engines)} kênh đang active).")
         return engine
@@ -86,13 +88,15 @@ class ChannelManager:
             if playback == "playing":
                 log.info(f"[{cid}] playback='playing' lúc restart — tự phát tiếp hàng đợi (Cách B).")
                 played = await engine.play_next_sequential()
-                if not played:
-                    # Hàng đợi rỗng lúc restart: play_next_sequential() ở
-                    # trên KHÔNG có gì để phát nên KHÔNG tự join voice chat
-                    # (play_pcm() chỉ chạy khi có content thật) — nếu để vậy,
-                    # "Phát trực tiếp" chỉ bật khi có tin MỚI tới, có thể rất
-                    # lâu sau deploy dù kênh đang ở trạng thái "playing" (on
-                    # air). Chủ động join bằng đoạn im lặng ngắn ngay bây giờ.
+                if not played and not engine.is_playing_music:
+                    # Hàng đợi rỗng lúc restart VÀ không có nhạc nền để phát
+                    # (play_next_sequential() ở trên đã tự thử nhạc nền rồi
+                    # — xem NewsEngine._play_background_music()) — play_pcm()
+                    # chỉ chạy khi có content thật nên KHÔNG tự join voice
+                    # chat. Nếu để vậy, "Phát trực tiếp" chỉ bật khi có tin
+                    # MỚI tới, có thể rất lâu sau deploy dù kênh đang ở
+                    # trạng thái "playing" (on air). Chủ động join bằng đoạn
+                    # im lặng ngắn ngay bây giờ.
                     try:
                         await self.voice.join_silent(cid)
                         log.info(f"[{cid}] Hàng đợi rỗng lúc restart — đã chủ động join "

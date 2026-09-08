@@ -14,6 +14,7 @@ from telethon.errors import FloodWaitError
 from telethon.sessions import StringSession
 
 import config
+from core.background_music import BackgroundMusicLibrary
 from core.channel_manager import ChannelManager
 from core.telethon_bot import register_handlers
 from core.tts import GeminiTTS
@@ -90,8 +91,9 @@ async def async_main() -> None:
         tts = GeminiTTS()
         voice = VoiceManager(client)
         await voice.start()
+        music = BackgroundMusicLibrary()
 
-        channels = ChannelManager(store, tts, voice)
+        channels = ChannelManager(store, tts, voice, music_library=music)
         register_handlers(client, bot_client, channels, config.ADMIN_USER_IDS)
 
         restored = await channels.restore_from_state()

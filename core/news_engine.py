@@ -34,12 +34,19 @@ MODE_PICK = "pick"
 class NewsEngine:
     def __init__(self, channel_id: int, store: StateStore,
                  tts: GeminiTTS, voice: VoiceManager, notify_cb=None,
-                 panel_refresh_cb=None):
+                 panel_refresh_cb=None, music=None):
         self.channel_id = channel_id
         self.store = store
         self.state = store.channel(channel_id)
         self.tts = tts
         self.voice = voice
+        self.music = music   # BackgroundMusicLibrary hoặc None (tính năng tắt)
+        # True khi đang phát 1 bài NHẠC NỀN (không phải tin) — KHÔNG lưu
+        # Redis (chỉ tồn tại trong bộ nhớ phiên hiện tại): sau restart,
+        # phiên phát nhạc cũ chắc chắn không còn tồn tại nữa (y hệt lý do
+        # phải dọn now_playing ở restore_from_state()), nên để mặc định
+        # False sau mỗi lần khởi tạo lại là đúng, không cần persist.
+        self._playing_music = False
         # notify_cb(text: str) -> gửi thông báo về control chat (DM admin) —
         # optional, để im lặng nếu không truyền (vd lúc test).
         self._notify = notify_cb or (lambda text: asyncio.sleep(0))
@@ -52,6 +59,10 @@ class NewsEngine:
         # nếu bot tự đọc nhiều tin liên tiếp mà không ai bấm nút gì, panel
         # đứng yên hiện tin CŨ dù tin đang đọc thật đã đổi từ lâu.
         self._refresh_panel = panel_refresh_cb or (lambda cid: asyncio.sleep(0))
+
+    @property
+    def is_playing_music(self) -> bool:
+        return self._playing_music
 
     # ── Nhận tin nhắn mới từ channel/group đã attach ────────────────────
     async def handle_new_message(self, guid: str, text: str) -> int:
@@ -69,11 +80,20 @@ class NewsEngine:
         if mode == MODE_SEQUENTIAL and playback == "playing":
             now_playing = await self.state.get_now_playing()
             if not now_playing:
+                if self._playing_music:
+                    # Tin mới về giữa lúc đang phát nhạc nền — NGẮT NGAY,
+                    # đọc tin liền (Zosh xác nhận 2026-09-07: không đợi hết
+                    # bài nhạc). voice.stop() y hệt cơ chế cmd_skip() đã có
+                    # sẵn — đảm bảo dừng dứt điểm trước khi phát tin mới.
+                    log.info(f"[{self.channel_id}] Tin mới về giữa lúc phát nhạc nền — ngắt nhạc, đọc tin ngay.")
+                    self._playing_music = False
+                    await self.voice.stop(self.channel_id)
                 await self.play_next_sequential()
         return added
 
     # ── Phát 1 tin cụ thể (dùng chung cho cả 2 mode) ────────────────────
     async def _speak_item(self, item: dict) -> None:
+        self._playing_music = False   # phòng hờ — đường nào dẫn tới đây cũng là phát TIN, không phải nhạc
         text = build_reading_text(item.get("text", ""))
         if not text:
             log.warning(f"[{self.channel_id}] Tin rỗng, bỏ qua: {item.get('guid')}")
@@ -91,6 +111,23 @@ class NewsEngine:
             await self.state.set_now_playing(None)
             raise
 
+    async def _play_background_music(self) -> bool:
+        """Thử phát 1 bài nhạc nền ngẫu nhiên. Trả False ngay (không làm
+        gì) nếu tính năng tắt (self.music là None hoặc không có nguồn nào)
+        — để các nơi gọi phân biệt được TIẾP TỤC im lặng như cũ hay không."""
+        if not self.music:
+            return False
+        path = self.music.pick_random()
+        if not path:
+            return False
+        try:
+            await self.voice.play_file(self.channel_id, path, join_as_channel=True)
+            self._playing_music = True
+            return True
+        except VoiceManagerError as e:
+            log.error(f"[{self.channel_id}] Lỗi phát nhạc nền: {e}")
+            return False
+
     async def play_next_sequential(self) -> bool:
         """Lấy bài đầu hàng đợi và phát — dùng cho mode sequential, cả lúc
         bấm 'Tiếp tục' lẫn lúc callback on_stream_end tự động gọi lại."""
@@ -104,7 +141,11 @@ class NewsEngine:
             # tới sau đó nữa, phải vào menu bấm Resume tay mới đọc tiếp —
             # trái với đúng thông báo bên dưới ("sẽ tự đọc khi có tin mới").
             log.info(f"[{self.channel_id}] Hết hàng đợi — chờ bài mới.")
-            await self._notify("📭 Đã đọc hết tin trong hàng đợi — sẽ tự đọc tiếp khi có tin mới.")
+            if await self._play_background_music():
+                await self._notify("📭 Đã đọc hết tin trong hàng đợi — đang phát nhạc nền, "
+                                    "sẽ tự ngắt để đọc ngay khi có tin mới.")
+            else:
+                await self._notify("📭 Đã đọc hết tin trong hàng đợi — sẽ tự đọc tiếp khi có tin mới.")
             await self._refresh_panel(self.channel_id)
             return False
         await self._speak_item(item)
@@ -124,13 +165,27 @@ class NewsEngine:
     async def on_stream_end(self) -> None:
         """Gọi từ VoiceManager khi 1 bài phát xong. Chỉ tự chuyển bài kế ở
         mode sequential; mode pick thì dừng, chờ chọn tiếp."""
-        mode = await self.state.get_mode()
+        was_music = self._playing_music
+        self._playing_music = False
         await self.state.set_now_playing(None)
-        if mode == MODE_SEQUENTIAL:
-            playback = await self.state.get_playback()
-            if playback == "playing":
+        mode = await self.state.get_mode()
+        if mode != MODE_SEQUENTIAL:
+            return   # mode pick: không làm gì thêm, chờ lệnh /list + chọn bài kế.
+        playback = await self.state.get_playback()
+        if playback != "playing":
+            return
+        if was_music:
+            # Hết 1 bài nhạc nền — kiểm tra lại hàng đợi trước: nếu đúng
+            # lúc bài nhạc sắp hết mà có tin mới về (hiếm, race ngắn), đọc
+            # tin luôn; không thì chọn tiếp 1 bài nhạc ngẫu nhiên khác để
+            # phát nền tiếp (lặp vô hạn cho tới khi có tin, đúng yêu cầu).
+            qlen = await self.state.queue_len()
+            if qlen > 0:
                 await self.play_next_sequential()
-        # mode == pick: không làm gì thêm, chờ lệnh /list + chọn bài kế.
+            else:
+                await self._play_background_music()
+        else:
+            await self.play_next_sequential()
 
     async def cmd_play(self) -> str:
         mode = await self.state.get_mode()
@@ -169,6 +224,7 @@ class NewsEngine:
         return "⏭ Đã dừng bài hiện tại — dùng /list để chọn bài khác."
 
     async def cmd_stop(self) -> str:
+        self._playing_music = False
         await self.state.set_playback("idle")
         await self.state.set_now_playing(None)
         await self.voice.stop(self.channel_id)
@@ -193,6 +249,8 @@ class NewsEngine:
             f"Trạng thái: {playback}",
             f"Hàng đợi: {qlen} tin chưa đọc",
         ]
-        if now_playing:
+        if self._playing_music:
+            lines.append("🎵 Đang phát nhạc nền chờ tin mới.")
+        elif now_playing:
             lines.append(f"Đang đọc: {now_playing.get('text', '')[:80]}")
         return "\n".join(lines)
