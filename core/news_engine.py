@@ -15,9 +15,10 @@ core/news_engine.py — Bộ não điều phối việc đọc tin cho 1 kênh:
     voice_manager.py).
 """
 import asyncio
+import random
 from typing import Optional
 
-from config import TTS_VOICE
+from config import TTS_VOICE, VALID_VOICES
 from core.audio_convert import pcm_to_pytgcalls, AudioConvertError
 from core.state_store import StateStore
 from core.text_utils import build_reading_text
@@ -72,6 +73,30 @@ class NewsEngine:
                 await self.play_next_sequential()
         return added
 
+    @staticmethod
+    def _pick_voice_accent(cfg: dict) -> tuple:
+        """Chọn (voice, accent) cho 1 tin SẮP đọc, dựa theo cfg['mode']:
+        - "auto":   ngẫu nhiên 1 trong 30 giọng, KHÔNG áp accent.
+        - "single": luôn dùng đúng giọng+accent đã cấu hình cố định.
+        - "dual":   ngẫu nhiên giữa dual_a/dual_b (KHÔNG luân phiên theo thứ
+          tự cố định — đã chốt với admin, xem CHANGELOG).
+        Quyết định 1 LẦN cho cả bài (kể cả bài dài phải chia nhiều đoạn TTS)
+        để giữ giọng nhất quán trong cùng 1 tin — xem _speak_item gọi hàm
+        này đúng 1 lần trước khi vào GeminiTTS.synthesize()."""
+        mode = cfg.get("mode", "auto")
+        if mode == "single":
+            s = cfg.get("single") or {}
+            return s.get("voice") or TTS_VOICE, s.get("accent", "")
+        if mode == "dual":
+            a = cfg.get("dual_a") or {}
+            b = cfg.get("dual_b") or {}
+            candidates = [c for c in (a, b) if c.get("voice")]
+            if candidates:
+                pick = random.choice(candidates)
+                return pick.get("voice") or TTS_VOICE, pick.get("accent", "")
+            # Chưa cấu hình đủ 2 giọng — rơi về auto để không lỗi.
+        return random.choice(list(VALID_VOICES.keys())), ""
+
     # ── Phát 1 tin cụ thể (dùng chung cho cả 2 mode) ────────────────────
     async def _speak_item(self, item: dict) -> None:
         text = build_reading_text(item.get("text", ""))
@@ -81,8 +106,11 @@ class NewsEngine:
         await self.state.set_now_playing(item)
         await self._refresh_panel(self.channel_id)
         try:
-            raw_pcm = await self.tts.synthesize(text, voice=TTS_VOICE)
-            pcm_48k = await pcm_to_pytgcalls(raw_pcm)
+            voice_cfg = await self.state.get_voice_config()
+            voice, accent = self._pick_voice_accent(voice_cfg)
+            speed = voice_cfg.get("speed", 1.0)
+            raw_pcm = await self.tts.synthesize(text, voice=voice, accent=accent)
+            pcm_48k = await pcm_to_pytgcalls(raw_pcm, speed=speed)
             await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
         except (TTSError, VoiceManagerError, AudioConvertError, OSError) as e:
             preview = item.get("text", "")[:60]

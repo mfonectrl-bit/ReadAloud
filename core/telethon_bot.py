@@ -41,6 +41,7 @@ import asyncio
 from telethon import TelegramClient, events, utils, Button
 from telethon.errors import MessageNotModifiedError
 
+from config import VALID_VOICES, VALID_ACCENTS, TTS_SPEED_PRESETS
 from core.channel_manager import ChannelManager
 from logger import get_logger
 
@@ -95,8 +96,89 @@ def _menu_buttons(channel_id: int, mode: str, playback: str):
         [play_pause_btn, Button.inline("⏭ Skip", _cb("skip", channel_id))],
         [mode_btn],
         [Button.inline("📃 Danh sách tin chưa đọc", _cb("list", channel_id))],
+        [Button.inline("🎙️ Giọng đọc", _cb("voicecfg", channel_id))],
         [Button.inline("ℹ️ Status", _cb("status", channel_id)), Button.inline("⏹ Stop", _cb("stop", channel_id))],
     ]
+
+
+# ── Menu chọn giọng/accent/tốc độ (kèm code ReadAloud, không phải phần
+# _menu_buttons chính ở trên) — 3 chế độ: auto/single/dual, xem docstring
+# NewsEngine._pick_voice_accent() để rõ hành vi từng chế độ khi phát tin. ──
+
+async def _voicecfg_view(engine, channel_id: int):
+    """Trả về (text, buttons) cho màn hình tổng quan cài đặt giọng đọc."""
+    cfg = await engine.state.get_voice_config()
+    mode = cfg.get("mode", "auto")
+    lines = [f"🎙️ Cài đặt giọng đọc — kênh {channel_id}"]
+    if mode == "single":
+        s = cfg.get("single") or {}
+        v = s.get("voice") or "(chưa chọn)"
+        a = VALID_ACCENTS.get(s.get("accent", ""), "🎲 Không chọn accent")
+        lines.append(f"Chế độ: 🎯 1 giọng cố định")
+        lines.append(f"  Giọng: {v}  |  Accent: {a}")
+    elif mode == "dual":
+        a_ = cfg.get("dual_a") or {}
+        b_ = cfg.get("dual_b") or {}
+        lines.append("Chế độ: 🔀 2 giọng luân phiên (chọn ngẫu nhiên mỗi tin)")
+        lines.append(f"  A: {a_.get('voice') or '(chưa chọn)'}  |  "
+                      f"{VALID_ACCENTS.get(a_.get('accent', ''), '🎲 Không chọn accent')}")
+        lines.append(f"  B: {b_.get('voice') or '(chưa chọn)'}  |  "
+                      f"{VALID_ACCENTS.get(b_.get('accent', ''), '🎲 Không chọn accent')}")
+    else:
+        lines.append("Chế độ: 🎲 Auto — mỗi tin chọn NGẪU NHIÊN 1 trong 30 giọng, không cố định accent")
+    speed = cfg.get("speed", 1.0)
+    lines.append(f"Tốc độ đọc: {speed}x")
+    buttons = [
+        [Button.inline("🎲 Auto (ngẫu nhiên mỗi tin)", _cb("vmode_auto", channel_id))],
+        [Button.inline("🎯 1 giọng cố định", _cb("vmode_single", channel_id))],
+        [Button.inline("🔀 2 giọng luân phiên", _cb("vmode_dual", channel_id))],
+        [Button.inline(f"⏩ Tốc độ đọc: {speed}x", _cb("vspeedmenu", channel_id))],
+        [Button.inline("⬅️ Quay lại menu chính", _cb("back", channel_id))],
+    ]
+    return "\n".join(lines), buttons
+
+
+def _voice_picker_buttons(channel_id: int, target: str, page: int = 0):
+    """Danh sách 30 giọng, phân trang 10 giọng/trang (2 cột x 5 dòng).
+    target: "single" | "dual_a" | "dual_b" — slot sẽ ghi giọng vào."""
+    voices = list(VALID_VOICES.keys())
+    page_size = 10
+    total_pages = max(1, -(-len(voices) // page_size))   # ceil division
+    page = max(0, min(page, total_pages - 1))
+    page_voices = voices[page * page_size: page * page_size + page_size]
+    rows = []
+    for i in range(0, len(page_voices), 2):
+        row = [
+            Button.inline(f"{v} ({VALID_VOICES[v]})", _cb(f"vpick_{target}", channel_id, v))
+            for v in page_voices[i:i + 2]
+        ]
+        rows.append(row)
+    nav = []
+    if page > 0:
+        nav.append(Button.inline("⬅️ Trước", _cb(f"vpage_{target}", channel_id, str(page - 1))))
+    if page < total_pages - 1:
+        nav.append(Button.inline("Sau ➡️", _cb(f"vpage_{target}", channel_id, str(page + 1))))
+    if nav:
+        rows.append(nav)
+    rows.append([Button.inline("⬅️ Quay lại", _cb("voicecfg", channel_id))])
+    return rows
+
+
+def _accent_picker_buttons(channel_id: int, target: str):
+    rows = [
+        [Button.inline(label, _cb(f"vaccent_{target}", channel_id, key))]
+        for key, label in VALID_ACCENTS.items()
+    ]
+    rows.append([Button.inline("🎲 Không chọn accent (tự nhiên)", _cb(f"vaccent_{target}", channel_id, "none"))])
+    rows.append([Button.inline("⬅️ Quay lại", _cb("voicecfg", channel_id))])
+    return rows
+
+
+def _speed_picker_buttons(channel_id: int):
+    btns = [Button.inline(f"{s}x", _cb("vspeed", channel_id, str(s))) for s in TTS_SPEED_PRESETS]
+    rows = [btns[i:i + 3] for i in range(0, len(btns), 3)]
+    rows.append([Button.inline("⬅️ Quay lại", _cb("voicecfg", channel_id))])
+    return rows
 
 
 def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
@@ -243,6 +325,14 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             pass
         await _refresh_menu_after(event, engine, channel_id)
 
+    async def _edit_safe(event, text, buttons) -> None:
+        """event.edit() + nuốt MessageNotModifiedError — dùng chung cho các
+        màn hình submenu giọng đọc bên dưới, tránh lặp try/except nhiều lần."""
+        try:
+            await event.edit(text, buttons=buttons)
+        except MessageNotModifiedError:
+            pass
+
     @bot_client.on(events.CallbackQuery(pattern=rf"^{_CB_PREFIX}:"))
     async def _cmd_callback(event):
         if not _is_admin(event.sender_id):
@@ -332,6 +422,86 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
                 await event.edit(msg, buttons=_menu_buttons(channel_id, mode, playback))
             except MessageNotModifiedError:
                 pass
+            return
+        elif action == "voicecfg":
+            text, buttons = await _voicecfg_view(engine, channel_id)
+            await event.answer()
+            await _edit_safe(event, text, buttons)
+            return
+        elif action == "vmode_auto":
+            cfg = await engine.state.get_voice_config()
+            cfg["mode"] = "auto"
+            await engine.state.set_voice_config(cfg)
+            text, buttons = await _voicecfg_view(engine, channel_id)
+            await event.answer("✅ Đã chuyển sang Auto (ngẫu nhiên).")
+            await _edit_safe(event, text, buttons)
+            return
+        elif action == "vmode_single":
+            await event.answer()
+            await _edit_safe(event, "🎯 Chọn giọng cố định:", _voice_picker_buttons(channel_id, "single", 0))
+            return
+        elif action == "vmode_dual":
+            await event.answer()
+            await _edit_safe(event, "🔀 Chọn GIỌNG A (1 trong 2 giọng luân phiên):",
+                              _voice_picker_buttons(channel_id, "dual_a", 0))
+            return
+        elif action.startswith("vpage_"):
+            target = action[len("vpage_"):]
+            page = int(extra) if extra.isdigit() else 0
+            label = {"single": "🎯 Chọn giọng cố định:",
+                     "dual_a": "🔀 Chọn GIỌNG A:",
+                     "dual_b": "🔀 Chọn GIỌNG B:"}.get(target, "Chọn giọng:")
+            await event.answer()
+            await _edit_safe(event, label, _voice_picker_buttons(channel_id, target, page))
+            return
+        elif action.startswith("vpick_"):
+            target = action[len("vpick_"):]
+            voice_name = extra
+            cfg = await engine.state.get_voice_config()
+            slot = dict(cfg.get(target) or {})
+            slot["voice"] = voice_name
+            cfg[target] = slot
+            await engine.state.set_voice_config(cfg)
+            await event.answer(f"✅ Đã chọn giọng {voice_name}.")
+            await _edit_safe(event, f"Chọn accent cho giọng {voice_name} (hoặc bỏ qua):",
+                              _accent_picker_buttons(channel_id, target))
+            return
+        elif action.startswith("vaccent_"):
+            target = action[len("vaccent_"):]
+            accent_val = "" if extra == "none" else extra
+            cfg = await engine.state.get_voice_config()
+            slot = dict(cfg.get(target) or {})
+            slot["accent"] = accent_val
+            cfg[target] = slot
+            if target == "dual_a":
+                # Chưa xong — còn phải chọn tiếp Giọng B, CHƯA đổi mode.
+                await engine.state.set_voice_config(cfg)
+                await event.answer("✅ Đã lưu Giọng A — giờ chọn Giọng B.")
+                await _edit_safe(event, "🔀 Chọn GIỌNG B (giọng còn lại trong cặp luân phiên):",
+                                  _voice_picker_buttons(channel_id, "dual_b", 0))
+                return
+            # target == "single" hoặc "dual_b": bước cuối, chốt mode tương ứng.
+            cfg["mode"] = "single" if target == "single" else "dual"
+            await engine.state.set_voice_config(cfg)
+            text, buttons = await _voicecfg_view(engine, channel_id)
+            await event.answer("✅ Đã lưu cấu hình giọng đọc.")
+            await _edit_safe(event, text, buttons)
+            return
+        elif action == "vspeedmenu":
+            await event.answer()
+            await _edit_safe(event, "⏩ Chọn tốc độ đọc:", _speed_picker_buttons(channel_id))
+            return
+        elif action == "vspeed":
+            try:
+                speed_val = float(extra)
+            except ValueError:
+                speed_val = 1.0
+            cfg = await engine.state.get_voice_config()
+            cfg["speed"] = speed_val
+            await engine.state.set_voice_config(cfg)
+            text, buttons = await _voicecfg_view(engine, channel_id)
+            await event.answer(f"✅ Tốc độ đọc: {speed_val}x")
+            await _edit_safe(event, text, buttons)
             return
         else:
             msg = f"⚠️ Action không hỗ trợ: {action}"

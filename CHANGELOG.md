@@ -2,6 +2,72 @@
 
 ---
 
+## [0.4.0] — 2026-09-08 — Tính năng mới: chọn giọng đọc / accent / tốc độ
+
+### Yêu cầu
+Bro yêu cầu thêm menu cho phép chọn giọng đọc, accent, tốc độ đọc — gửi
+kèm 2 project tham khảo (`AI_voice_chat_system`, `ai_dub`/VDDubb) đã có
+sẵn tính năng tương tự để tham khảo kỹ thuật.
+
+### Phân tích trước khi code (đã verify qua docs chính thức + 2 project
+tham khảo, KHÔNG đoán mò)
+- **Giọng đọc**: Gemini TTS hỗ trợ 30 giọng dựng sẵn (`voiceConfig.
+  prebuiltVoiceConfig.voiceName`) — `core/tts.py` đã hỗ trợ sẵn tham số
+  `voice` theo từng lần gọi từ trước, chỉ thiếu UI.
+- **Accent**: verify qua `ai.google.dev/gemini-api/docs/speech-generation`
+  — TTS 1 chiều hỗ trợ điều khiển accent/tone/pace bằng style instruction
+  ngôn ngữ tự nhiên chèn ĐẦU prompt (vd `"Say cheerfully: ..."`),
+  **KHÔNG bị đọc thành tiếng** (model hiểu là instruction, khớp đúng kỹ
+  thuật cả 2 project tham khảo đang dùng cho accent Bắc/Nam).
+- **Tốc độ**: cả 2 project tham khảo đều xử lý bằng `ffmpeg atempo`
+  filter SAU khi có PCM (post-process), KHÔNG dùng instruction bằng lời
+  (kém ổn định hơn) — áp dụng đúng kỹ thuật này, gộp chung vào lệnh
+  ffmpeg resample đã có sẵn trong `core/audio_convert.py` (đỡ tốn thêm 1
+  lần gọi subprocess riêng).
+
+Đã hỏi xác nhận thiết kế trước khi code — chốt: setting theo TỪNG KÊNH
+(không phải toàn bot), 3 chế độ giọng đọc:
+- **Auto**: mỗi tin chọn NGẪU NHIÊN 1 trong 30 giọng, không cố định
+  accent — mặc định cho kênh mới, đỡ nhàm chán mà không cần cấu hình gì.
+- **Single**: chọn cố định đúng 1 giọng + 1 accent, dùng xuyên suốt.
+- **Dual**: chọn 2 giọng (kèm accent riêng từng giọng) — mỗi tin chọn
+  NGẪU NHIÊN giữa 2 giọng này (không luân phiên theo thứ tự cố định, đã
+  chốt với admin) — đỡ nhàm chán mà vẫn giữ được nhận diện quen thuộc
+  hơn Auto (chỉ 2 lựa chọn thay vì 30).
+
+Quyết định giọng/accent CHỈ 1 LẦN cho mỗi tin (kể cả tin dài phải chia
+nhiều đoạn TTS) để giữ nhất quán trong cùng 1 tin — không đổi giọng giữa
+chừng 1 bài.
+
+### Đã code (5 file)
+- `config.py`: `VALID_VOICES` (30 giọng), `VALID_ACCENTS` (Bắc/Nam),
+  `TTS_SPEED_MIN/MAX/DEFAULT/PRESETS`.
+- `core/state_store.py`: `get_voice_config()`/`set_voice_config()` —
+  lưu `{mode, single, dual_a, dual_b, speed}` theo từng kênh (Redis).
+- `core/tts.py`: `_apply_accent()` + tham số `accent` mới trong
+  `synthesize()` — chèn style instruction vào ĐẦU MỖI chunk (mỗi lần gọi
+  `generateContent` độc lập, không có context giữa các đoạn, phải lặp
+  lại instruction ở từng đoạn để giữ accent nhất quán cho bài dài).
+- `core/audio_convert.py`: tham số `speed` mới trong `pcm_to_pytgcalls()`
+  — áp `atempo` filter (tự clamp 0.5–2.0) gộp chung lệnh ffmpeg resample.
+- `core/news_engine.py`: `_pick_voice_accent(cfg)` (static method) — logic
+  chọn giọng theo 3 chế độ; `_speak_item()` gọi hàm này + đọc `speed` từ
+  voice_config, truyền xuống `synthesize()`/`pcm_to_pytgcalls()`.
+- `core/telethon_bot.py`: nút "🎙️ Giọng đọc" mới trong menu chính, dẫn
+  tới submenu đầy đủ — chọn mode → danh sách 30 giọng (phân trang 10/
+  trang) → chọn accent (Bắc/Nam/Không chọn) → (nếu Dual: lặp lại cho
+  giọng B) → chọn tốc độ đọc (preset 0.75x–2.0x).
+
+### Chưa verify được
+Chưa deploy thử thật để nghe kết quả thực tế (đặc biệt: accent instruction
+có thực sự tạo ra khác biệt rõ rệt trong giọng đọc tiếng Việt hay không —
+đây là hành vi model, không đảm bảo 100% từ phía code; atempo ở tốc độ xa
+1.0x có thể ảnh hưởng nhẹ chất lượng âm thanh, cần nghe thử để đánh giá).
+Đề nghị bro deploy, thử cả 3 chế độ + vài mức tốc độ, báo lại cảm nhận
+thực tế.
+
+---
+
 ## [0.3.14] — 2026-09-08 — Fix crash khi Telegram sự cố phía server
 
 ### Bối cảnh

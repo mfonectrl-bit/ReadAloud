@@ -79,6 +79,59 @@ TTS_SAMPLE_RATE = _env_int("TTS_SAMPLE_RATE", 24000)   # Gemini TTS trả PCM 24
 # Giới hạn ký tự / lần gọi TTS — bài dài phải chia đoạn (xem core/tts.py).
 TTS_MAX_CHARS_PER_CALL = _env_int("TTS_MAX_CHARS_PER_CALL", 1800)
 
+# 30 giọng Gemini TTS (prebuilt voice, xem ai.google.dev/gemini-api/docs/
+# speech-generation) — cùng danh sách áp dụng cho cả TTS 1 chiều lẫn Live
+# API, verify qua docs Google + đối chiếu 2 project cộng đồng tham khảo.
+VALID_VOICES: dict = {
+    "Zephyr":         "Bright",
+    "Puck":           "Upbeat",
+    "Charon":         "Informative",
+    "Kore":           "Firm",
+    "Fenrir":         "Excitable",
+    "Leda":           "Youthful",
+    "Orus":           "Firm",
+    "Aoede":          "Breezy",
+    "Callirrhoe":     "Easy-going",
+    "Autonoe":        "Bright",
+    "Enceladus":      "Breathy",
+    "Iapetus":        "Clear",
+    "Umbriel":        "Easy-going",
+    "Algieba":        "Smooth",
+    "Despina":        "Smooth",
+    "Erinome":        "Clear",
+    "Algenib":        "Gravelly",
+    "Rasalgethi":     "Informative",
+    "Laomedeia":      "Upbeat",
+    "Achernar":       "Soft",
+    "Alnilam":        "Firm",
+    "Schedar":        "Even",
+    "Gacrux":         "Mature",
+    "Pulcherrima":    "Forward",
+    "Achird":         "Friendly",
+    "Zubenelgenubi":  "Casual",
+    "Vindemiatrix":   "Gentle",
+    "Sadachbia":      "Lively",
+    "Sadaltager":     "Knowledgeable",
+    "Sulafat":        "Warm",
+}
+
+# Accent tiếng Việt — inject vào text trước khi gửi Gemini TTS dưới dạng
+# style instruction bằng ngôn ngữ tự nhiên (xem core/tts.py::_apply_accent).
+# Key = giá trị lưu trong state (canonical), value = label hiện trong menu.
+VALID_ACCENTS: dict = {
+    "Northern": "🔵 Giọng miền Bắc",
+    "Southern": "🟠 Giọng miền Nam",
+}
+
+# Tốc độ đọc — áp bằng ffmpeg atempo filter SAU khi có PCM từ TTS (xem
+# core/audio_convert.py), KHÔNG dùng instruction bằng lời (kém ổn định hơn
+# theo 2 project tham khảo). atempo filter chỉ hỗ trợ 0.5–2.0 trong 1 lần
+# áp (không cần chain nhiều filter vì khoảng cho phép đã đủ dùng).
+TTS_SPEED_MIN = 0.5
+TTS_SPEED_MAX = 2.0
+TTS_SPEED_DEFAULT = 1.0
+TTS_SPEED_PRESETS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+
 # ── Hành vi đọc tin ──────────────────────────────────────────────────────
 # Số tin tối đa giữ trong hàng đợi "chưa đọc" mỗi kênh (tránh phình vô hạn
 # nếu kênh có quá nhiều tin dồn — vượt ngưỡng thì bỏ bớt tin CŨ NHẤT).

@@ -1,7 +1,12 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-08
-**Current version:** v0.3.14 (fix crash khi Telegram sự cố phía server —
+**Current version:** v0.4.0 (tính năng mới: menu chọn giọng đọc/accent/
+tốc độ, theo từng kênh riêng — 3 chế độ Auto/Single/Dual, xem CHANGELOG
+[0.4.0] để rõ thiết kế + kỹ thuật (accent qua style instruction, tốc độ
+qua ffmpeg atempo — cả 2 đã verify qua docs Google + 2 project tham
+khảo). CHƯA deploy thử để nghe kết quả thực tế.
+Kế thừa v0.3.14: fix crash khi Telegram sự cố phía server —
 thêm `_login_with_retry()` bắt `RpcCallFailError`/`ValueError`/
 `ConnectionError`/`OSError` với backoff vô hạn cho cả 2 lần login, không
 chỉ `FloodWaitError` như trước. Xem CHANGELOG [0.3.14]. CHƯA deploy thử

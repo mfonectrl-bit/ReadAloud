@@ -135,6 +135,40 @@ class ChannelState:
     async def set_panel(self, chat_id: int, message_id: int) -> None:
         await self._r.set(_k(self.channel_id, "panel"), f"{chat_id}:{message_id}")
 
+    # --- voice_cfg: cấu hình giọng đọc/accent/tốc độ riêng của kênh này ---
+    # {
+    #   "mode": "auto" | "single" | "dual",
+    #   "single": {"voice": "Kore", "accent": "Northern"},
+    #   "dual_a": {"voice": "Puck", "accent": "Northern"},
+    #   "dual_b": {"voice": "Kore", "accent": "Southern"},
+    #   "speed": 1.0
+    # }
+    # "auto": mỗi tin chọn NGẪU NHIÊN 1 trong 30 giọng, không áp accent.
+    # "single": luôn dùng đúng 1 giọng+accent cố định.
+    # "dual": mỗi tin chọn NGẪU NHIÊN giữa dual_a/dual_b (không luân phiên
+    # theo thứ tự cố định — xem core/news_engine.py::_pick_voice_accent).
+    _VOICE_CFG_DEFAULT = {
+        "mode": "auto",
+        "single": {}, "dual_a": {}, "dual_b": {},
+        "speed": 1.0,
+    }
+
+    async def get_voice_config(self) -> dict:
+        raw = await self._r.get(_k(self.channel_id, "voice_cfg"))
+        if not raw:
+            return dict(self._VOICE_CFG_DEFAULT)
+        try:
+            cfg = json.loads(raw)
+        except ValueError:
+            return dict(self._VOICE_CFG_DEFAULT)
+        # Merge với default để tự vá field thiếu nếu sau này thêm field mới.
+        out = dict(self._VOICE_CFG_DEFAULT)
+        out.update(cfg)
+        return out
+
+    async def set_voice_config(self, cfg: dict) -> None:
+        await self._r.set(_k(self.channel_id, "voice_cfg"), json.dumps(cfg, ensure_ascii=False))
+
 
 class StateStore:
     def __init__(self, redis_url: str = ""):

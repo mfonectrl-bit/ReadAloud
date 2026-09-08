@@ -36,6 +36,21 @@ log = get_logger("tts")
 
 _GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
+# Style instruction chèn vào ĐẦU text trước khi gửi Gemini TTS — đã verify
+# qua tài liệu chính thức Google (ai.google.dev/gemini-api/docs/speech-
+# generation): TTS 1 chiều hỗ trợ điều khiển accent/tone/pace bằng ngôn ngữ
+# tự nhiên qua prefix kiểu "Say cheerfully: <nội dung>", KHÔNG bị đọc thành
+# tiếng (model hiểu đây là instruction, không phải nội dung cần đọc).
+_ACCENT_INSTRUCTIONS = {
+    "Northern": "Speak with a Northern Vietnamese accent (giọng miền Bắc chuẩn). ",
+    "Southern": "Speak with a Southern Vietnamese accent (giọng miền Nam chuẩn). ",
+}
+
+
+def _apply_accent(text: str, accent: str) -> str:
+    prefix = _ACCENT_INSTRUCTIONS.get(accent, "")
+    return prefix + text if prefix else text
+
 
 class TTSError(Exception):
     pass
@@ -95,18 +110,24 @@ class GeminiTTS:
                 continue
         raise TTSError(f"Tất cả {len(self.api_keys)} key đều fail. Lỗi cuối: {last_err}")
 
-    async def synthesize(self, text: str, voice: str = "") -> bytes:
+    async def synthesize(self, text: str, voice: str = "", accent: str = "") -> bytes:
         """Chuyển text -> PCM bytes. Tự chia đoạn nếu text dài hơn
         TTS_MAX_CHARS_PER_CALL, nối các đoạn PCM lại (cùng sample rate/mono
         nên nối trực tiếp bằng cách cộng bytes là hợp lệ, không cần
-        transcode giữa các đoạn)."""
+        transcode giữa các đoạn).
+
+        accent (tuỳ chọn): "Northern"/"Southern"/"" — chèn style instruction
+        vào ĐẦU MỖI chunk (mỗi lần gọi generateContent là 1 request độc lập,
+        không có context/session giữa các đoạn, nên phải lặp lại instruction
+        ở từng đoạn để giữ accent nhất quán xuyên suốt cả bài dài)."""
         chunks = chunk_text(text, TTS_MAX_CHARS_PER_CALL)
         if not chunks:
             return b""
         loop = asyncio.get_running_loop()
         pcm_parts = []
         for i, chunk in enumerate(chunks):
-            fn = functools.partial(self._call_sync, chunk, voice or self.voice)
+            chunk_with_accent = _apply_accent(chunk, accent)
+            fn = functools.partial(self._call_sync, chunk_with_accent, voice or self.voice)
             pcm = await loop.run_in_executor(None, fn)
             pcm_parts.append(pcm)
             log.info(f"[TTS] Đoạn {i + 1}/{len(chunks)} xong ({len(pcm)} bytes PCM).")
