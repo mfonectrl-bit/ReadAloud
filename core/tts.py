@@ -158,9 +158,10 @@ class GeminiTTS:
                         parts=[genai_types.Part(
                             text=(
                                 "You are a pure text-to-speech engine. "
-                                "Your only job is to read the given text aloud exactly, "
-                                "word for word. Never summarize, never paraphrase, "
-                                "never ask questions, never add commentary."
+                                "Read the given text aloud exactly, word for word. "
+                                "Never summarize, paraphrase, ask questions, or add commentary. "
+                                "Skip version tags like GM3.1: GM2.5: GM3.5: — do not read them. "
+                                "If you see a URL or link, say only: Xem link ở bản tin."
                             )
                         )]
                     ),

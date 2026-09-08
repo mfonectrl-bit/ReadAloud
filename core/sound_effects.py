@@ -57,20 +57,13 @@ def generate_ping_pong_pcm(sample_rate: int = PYTGCALLS_RATE,
 
 def generate_news_stinger_pcm(sample_rate: int = PYTGCALLS_RATE,
                                channels: int = PYTGCALLS_CHANNELS) -> bytes:
-    """PCM s16le ~0.9s — stinger 3 nốt lên (C5–E5–G5) kiểu bản tin TV/radio.
+    """PCM s16le ~0.7s — 2 nốt rõ (E5→G5), fade sạch, không bip đuôi.
 
-    Rõ hơn ping-pong cũ (~0.35s, 2 nốt yếu):
-    - Biên độ cao hơn, có harmonic
-    - 3 nốt hợp âm major, dễ nhận là "tin sắp đọc"
-    - Kết bằng nốt dài hơn một chút
+    Tránh stinger 3 nốt cũ dễ nghe như 'chuông + bip nhỏ' trước khi đọc tin.
     """
-    # C5=523.25, E5=659.25, G5=783.99
-    n1 = _tone_samples(523.25, 0.18, sample_rate, amplitude=0.42)
-    gap1 = _silence(0.04, sample_rate)
-    n2 = _tone_samples(659.25, 0.18, sample_rate, amplitude=0.48)
-    gap2 = _silence(0.04, sample_rate)
-    n3 = _tone_samples(783.99, 0.32, sample_rate, amplitude=0.52)
-    # tail silence nhỏ để stream_end không cắt đuôi
-    tail = _silence(0.08, sample_rate)
-    mono = n1 + gap1 + n2 + gap2 + n3 + tail
+    n1 = _tone_samples(659.25, 0.22, sample_rate, amplitude=0.48)
+    gap = _silence(0.06, sample_rate)
+    n2 = _tone_samples(783.99, 0.35, sample_rate, amplitude=0.55)
+    tail = _silence(0.05, sample_rate)
+    mono = n1 + gap + n2 + tail
     return _to_stereo_pcm(mono, channels)

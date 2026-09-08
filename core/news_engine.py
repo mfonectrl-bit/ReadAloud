@@ -15,6 +15,7 @@ core/news_engine.py — Bộ não điều phối việc đọc tin cho 1 kênh:
     voice_manager.py).
 """
 import asyncio
+import re
 import random
 from typing import Optional
 
@@ -28,6 +29,25 @@ from core.voice_manager import VoiceManager, VoiceManagerError
 from logger import get_logger
 
 log = get_logger("news_engine")
+
+# GM3.1: / GM2.5: ... — mã version model dịch, không đọc thành tiếng.
+_GM_TAG_RE = re.compile(r"\bGM\d+(?:\.\d+)*\s*:\s*", re.IGNORECASE)
+# URL / t.me link → nói ngắn, không đánh vần link.
+_URL_RE = re.compile(r"https?://\S+|www\.\S+|t\.me/\S+", re.IGNORECASE)
+_MULTI_LINK_PHRASE = re.compile(r"(?:Xem link ở bản tin[\s.,;:]*){2,}", re.IGNORECASE)
+
+
+def clean_for_speech(text: str) -> str:
+    """Làm sạch text trước TTS: bỏ mã GM*, thay link bằng câu ngắn."""
+    if not text:
+        return ""
+    text = _GM_TAG_RE.sub("", text)
+    text = _URL_RE.sub("Xem link ở bản tin", text)
+    text = _MULTI_LINK_PHRASE.sub("Xem link ở bản tin. ", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
 
 MODE_SEQUENTIAL = "sequential"
 MODE_PICK = "pick"
@@ -54,6 +74,7 @@ class NewsEngine:
         # nhạc/hàng đợi, làm MẤT tin vừa pop (bug log: luôn phát đúng 67200
         # bytes = chime 0.35s rồi "Hết hàng đợi").
         self._playing_chime = False
+        self._ignore_stream_ends = 0  # số stream_end (stop/chime) cần bỏ qua
         # Khoá đơn giản tránh on_stream_end chạy chồng (stop+chime+play
         # tạo nhiều stream_end gần như cùng lúc).
         self._stream_end_lock = asyncio.Lock()
@@ -128,13 +149,7 @@ class NewsEngine:
             if self._playing_music:
                 log.info(f"[{self.channel_id}] Tin mới về giữa lúc phát nhạc nền — ngắt nhạc, đọc tin ngay.")
                 self._playing_music = False
-                self._playing_chime = True
-                try:
-                    await self.voice.stop(self.channel_id)
-                    await self._play_transition_chime()
-                    await self.play_next_sequential()
-                finally:
-                    self._playing_chime = False
+                await self._interrupt_music_and_speak()
             else:
                 await self.play_next_sequential()
         except Exception as e:
@@ -228,7 +243,7 @@ class NewsEngine:
             item = await self.state.queue_pop_next()
             if not item:
                 return
-            text = build_reading_text(item.get("text", ""))
+            text = clean_for_speech(build_reading_text(item.get("text", "")))
             if not text:
                 return
             voice_cfg = await self.state.get_voice_config()
@@ -274,7 +289,7 @@ class NewsEngine:
     async def _speak_item(self, item: dict) -> None:
         self._playing_music = False   # phòng hờ — đường nào dẫn tới đây cũng là phát TIN, không phải nhạc
         self._cancel_chunk_prefetch()   # phòng hờ — không nên có prefetch cũ sót lại từ tin trước
-        text = build_reading_text(item.get("text", ""))
+        text = clean_for_speech(build_reading_text(item.get("text", "")))
         if not text:
             log.warning(f"[{self.channel_id}] Tin rỗng, bỏ qua: {item.get('guid')}")
             return
@@ -305,6 +320,30 @@ class NewsEngine:
         self._kick_off_prefetch()
         await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
 
+    async def _interrupt_music_and_speak(self) -> None:
+        """Ngắt nhạc nền → chuông + TTS SONG SONG (giảm delay sau chuông).
+
+        stream_end từ stop()/chime được bỏ qua bằng counter — KHÔNG giữ
+        _playing_chime suốt lúc đọc tin (tránh nuốt stream_end của bản tin)."""
+        # stop + chime → 2 stream_end cần bỏ qua
+        self._ignore_stream_ends += 2
+        self._playing_chime = True
+        try:
+            await self.voice.stop(self.channel_id)
+            speak_task = asyncio.create_task(self.play_next_sequential())
+            try:
+                await self._play_transition_chime()
+            except Exception as e:
+                log.warning(f"[{self.channel_id}] Chime lỗi (vẫn đọc tin): {e}")
+            finally:
+                self._playing_chime = False
+            try:
+                await speak_task
+            except Exception as e:
+                log.error(f"[{self.channel_id}] Lỗi đọc tin sau ngắt nhạc: {e}")
+        finally:
+            self._playing_chime = False
+
     async def _play_transition_chime(self) -> None:
         """Phát tiếng "ping-pong" ngắn (~0.35s) báo hiệu đang chuyển từ
         NHẠC NỀN sang ĐỌC TIN — CHỈ đúng khoảnh khắc chuyển tiếp này (đã
@@ -327,7 +366,7 @@ class NewsEngine:
         try:
             chime_pcm = generate_news_stinger_pcm()
             await self.voice.play_pcm(self.channel_id, chime_pcm, join_as_channel=True)
-            await asyncio.sleep(1.0)   # stinger ~0.9s + margin stream_end
+            await asyncio.sleep(0.75)   # stinger ~0.7s + margin
         except Exception as e:
             log.warning(f"[{self.channel_id}] Không phát được tiếng chuyển tiếp nhạc->tin: {e}")
         finally:
@@ -494,20 +533,26 @@ class NewsEngine:
     async def on_stream_end(self) -> None:
         """Gọi từ VoiceManager khi 1 bài phát xong. Chỉ tự chuyển bài kế ở
         mode sequential; mode pick thì dừng, chờ chọn tiếp."""
-        if self._playing_chime:
-            log.info(f"[{self.channel_id}] on_stream_end lúc đang chime — bỏ qua.")
+        if self._ignore_stream_ends > 0:
+            self._ignore_stream_ends -= 1
+            log.info(f"[{self.channel_id}] on_stream_end bỏ qua (còn ignore={self._ignore_stream_ends}).")
             return
         if self._advancing:
             log.info(f"[{self.channel_id}] on_stream_end lúc đang advancing — bỏ qua.")
             return
 
         async with self._stream_end_lock:
-            if self._playing_chime or self._advancing:
+            if self._ignore_stream_ends > 0 or self._advancing:
+                if self._ignore_stream_ends > 0:
+                    self._ignore_stream_ends -= 1
                 return
             await self._on_stream_end_locked()
 
     async def _on_stream_end_locked(self) -> None:
-        if self._playing_chime or self._advancing:
+        if self._ignore_stream_ends > 0:
+            self._ignore_stream_ends -= 1
+            return
+        if self._advancing:
             return
         # Còn đoạn (chunk) kế tiếp của CÙNG 1 tin đang đọc dở? (bài dài bị
         # chia nhiều đoạn TTS — xem _speak_item()). Việc này PHẢI kiểm tra
@@ -554,10 +599,17 @@ class NewsEngine:
             if was_music:
                 qlen = await self.state.queue_len()
                 if qlen > 0 or self._next_item is not None:
+                    self._ignore_stream_ends += 1  # chỉ chime (nhạc đã hết tự nhiên)
                     self._playing_chime = True
                     try:
-                        await self._play_transition_chime()
-                        ok = await self.play_next_sequential()
+                        speak_task = asyncio.create_task(self.play_next_sequential())
+                        try:
+                            await self._play_transition_chime()
+                        except Exception as e:
+                            log.warning(f"[{self.channel_id}] Chime lỗi: {e}")
+                        finally:
+                            self._playing_chime = False
+                        ok = await speak_task
                         if not ok and (await self.state.queue_len() > 0 or self._next_item is not None):
                             await self.play_next_sequential()
                     finally:
