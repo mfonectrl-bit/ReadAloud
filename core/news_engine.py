@@ -20,7 +20,7 @@ from typing import Optional
 
 from config import TTS_VOICE, VALID_VOICES, TTS_MAX_CHARS_PER_CALL
 from core.audio_convert import pcm_to_pytgcalls, AudioConvertError
-from core.sound_effects import generate_ping_pong_pcm
+from core.sound_effects import generate_news_stinger_pcm
 from core.state_store import StateStore
 from core.text_utils import build_reading_text, chunk_text
 from core.tts import GeminiTTS, TTSError
@@ -57,6 +57,7 @@ class NewsEngine:
         # Khoá đơn giản tránh on_stream_end chạy chồng (stop+chime+play
         # tạo nhiều stream_end gần như cùng lúc).
         self._stream_end_lock = asyncio.Lock()
+        self._advancing = False  # đang TTS/play tin kế — bỏ qua stream_end chồng
         # Streaming/prefetch cho 1 tin nhiều đoạn (xem _speak_item() +
         # on_stream_end()) — xem CHANGELOG bug "delay 30s trước khi đọc":
         # _chunk_queue: list text các đoạn CÒN LẠI của tin đang đọc dở
@@ -68,6 +69,15 @@ class NewsEngine:
         self._chunk_voice = ""
         self._chunk_accent = ""
         self._chunk_speed = 1.0
+        # Prefetch TIN KẾ TIẾP (khác prefetch đoạn trong cùng 1 tin) — pop sẵn
+        # + synth đoạn 1 trong lúc tin hiện tại còn đang phát, để hết tin
+        # hiện tại là phát luôn, không chờ TTS (giảm delay giữa các bản tin).
+        self._next_item = None
+        self._next_item_task: Optional["asyncio.Task"] = None
+        self._next_item_chunks: Optional[list] = None
+        self._next_item_voice = ""
+        self._next_item_accent = ""
+        self._next_item_speed = 1.0
         # notify_cb(text: str) -> gửi thông báo về control chat (DM admin) —
         # optional, để im lặng nếu không truyền (vd lúc test).
         self._notify = notify_cb or (lambda text: asyncio.sleep(0))
@@ -144,19 +154,40 @@ class NewsEngine:
         return random.choice(list(VALID_VOICES.keys())), ""
 
     def _cancel_chunk_prefetch(self) -> None:
-        """Huỷ prefetch đang chạy dở (nếu có) + xoá state 'đang đọc dở 1
-        tin nhiều đoạn'. Gọi khi admin Skip/Stop giữa chừng, hoặc lúc bắt
-        đầu 1 tin mới — tránh Task mồ côi chạy ngầm vô ích (tốn quota TTS)."""
+        """Huỷ prefetch đoạn trong tin + prefetch tin kế (nếu có)."""
         self._chunk_queue = None
         if self._prefetch_task and not self._prefetch_task.done():
             self._prefetch_task.cancel()
         self._prefetch_task = None
 
+    def _cancel_next_item_prefetch(self, *, requeue: bool = True) -> None:
+        """Huỷ prefetch tin kế. Nếu đã pop sẵn thì đẩy lại đầu hàng đợi."""
+        item = self._next_item
+        task = self._next_item_task
+        self._next_item = None
+        self._next_item_task = None
+        self._next_item_chunks = None
+        if task and not task.done():
+            task.cancel()
+        if requeue and item:
+            # fire-and-forget requeue — không block skip/stop
+            asyncio.create_task(self._requeue_item_front(item))
+
+    async def _requeue_item_front(self, item: dict) -> None:
+        """Đưa tin đã prefetch (pop sớm) trả lại hàng đợi — best effort."""
+        try:
+            # Ưu tiên API có sẵn; fallback push_new (có thể bị dedup theo guid)
+            if hasattr(self.state, "queue_push_front"):
+                await self.state.queue_push_front(item)
+            else:
+                await self.state.queue_push_new_items([item])
+            log.info(f"[{self.channel_id}] Đã trả lại tin prefetch vào hàng đợi: {item.get('guid')}")
+        except Exception as e:
+            log.warning(f"[{self.channel_id}] Không requeue được tin prefetch: {e}")
+
     def _kick_off_prefetch(self) -> None:
-        """Bắt đầu synth NGẦM đoạn `_chunk_queue[0]` (nếu còn đoạn) — chạy
-        song song ngay khi đoạn hiện tại vừa được đưa vào phát, để tới lúc
-        đoạn hiện tại phát xong (on_stream_end fire) thì đoạn kế đã sẵn
-        sàng gần như ngay lập tức, không phải đợi synth mới."""
+        """Bắt đầu synth NGẦM đoạn `_chunk_queue[0]` (nếu còn đoạn).
+        Hết đoạn trong tin → prefetch TIN KẾ để giảm delay giữa 2 bản tin."""
         if self._chunk_queue:
             next_text = self._chunk_queue[0]
             self._prefetch_task = asyncio.create_task(
@@ -164,12 +195,65 @@ class NewsEngine:
             )
         else:
             self._prefetch_task = None
+            # Đang phát đoạn CUỐI của tin hiện tại → tranh thủ synth tin kế.
+            asyncio.create_task(self._kick_off_next_item_prefetch())
+
+    async def _kick_off_next_item_prefetch(self) -> None:
+        """Pop sẵn 1 tin kế + synth đoạn đầu trong lúc tin hiện tại còn phát."""
+        if self._next_item is not None:
+            return
+        try:
+            mode = await self.state.get_mode()
+            if mode != MODE_SEQUENTIAL:
+                return
+            playback = await self.state.get_playback()
+            if playback != "playing":
+                return
+            if await self.state.queue_len() <= 0:
+                return
+            item = await self.state.queue_pop_next()
+            if not item:
+                return
+            text = build_reading_text(item.get("text", ""))
+            if not text:
+                return
+            voice_cfg = await self.state.get_voice_config()
+            voice, accent = self._pick_voice_accent(voice_cfg)
+            speed = voice_cfg.get("speed", 1.0)
+            chunks = chunk_text(text, TTS_MAX_CHARS_PER_CALL)
+            if not chunks:
+                return
+            self._next_item = item
+            self._next_item_chunks = chunks[1:]
+            self._next_item_voice = voice
+            self._next_item_accent = accent
+            self._next_item_speed = speed
+            self._next_item_task = asyncio.create_task(
+                self._synth_and_convert(chunks[0], voice, accent, speed)
+            )
+            log.info(f"[{self.channel_id}] Prefetch tin kế: {item.get('guid')} ({len(chunks)} đoạn)")
+        except Exception as e:
+            log.warning(f"[{self.channel_id}] Prefetch tin kế thất bại: {e}")
+            self._next_item = None
+            self._next_item_task = None
 
     async def _synth_and_convert(self, text_chunk: str, voice: str, accent: str, speed: float) -> bytes:
-        """TTS (Live API, 1 đoạn) + convert sang 48kHz PyTgCalls cần —
-        gộp 2 bước hay đi cùng nhau này để _kick_off_prefetch()/_speak_item()
-        gọi gọn 1 chỗ."""
-        raw_pcm = await self.tts.synthesize_chunk_live(text_chunk, voice=voice, accent=accent)
+        """TTS 1 đoạn + convert 48kHz. REST trước, Live fallback. Timeout để
+        1 request treo không làm bot im forever khi tin đổ dồn."""
+        try:
+            raw_pcm = await asyncio.wait_for(
+                self.tts.synthesize_chunk(text_chunk, voice=voice, accent=accent),
+                timeout=45.0,
+            )
+        except (TTSError, asyncio.TimeoutError) as e:
+            log.warning(f"[{self.channel_id}] REST TTS fail/timeout, fallback Live: {e}")
+            try:
+                raw_pcm = await asyncio.wait_for(
+                    self.tts.synthesize_chunk_live(text_chunk, voice=voice, accent=accent),
+                    timeout=35.0,
+                )
+            except Exception as e2:
+                raise TTSError(f"TTS timeout/fail REST+Live: {e2}") from e2
         return await pcm_to_pytgcalls(raw_pcm, speed=speed)
 
     # ── Phát 1 tin cụ thể (dùng chung cho cả 2 mode) ────────────────────
@@ -219,7 +303,7 @@ class NewsEngine:
 
         BẮT BUỘC bật _playing_chime để on_stream_end bỏ qua event "hết bài"
         của chính tiếng chuông — nếu không, callback sẽ tưởng hết tin thật
-        và chuyển sang nhạc nền, làm mất tin vừa nhận (log: 67200 bytes)."""
+        và chuyển sang nhạc nền, làm mất tin vừa nhận (log: chỉ nghe chime)."""
         # Caller có thể đã bật _playing_chime (vd ngắt nhạc nền). Giữ nguyên
         # flag — không tắt trong finally ở đây, để caller quyết định khi nào
         # cho on_stream_end trở lại bình thường.
@@ -227,9 +311,9 @@ class NewsEngine:
         if owned:
             self._playing_chime = True
         try:
-            chime_pcm = generate_ping_pong_pcm()
+            chime_pcm = generate_news_stinger_pcm()
             await self.voice.play_pcm(self.channel_id, chime_pcm, join_as_channel=True)
-            await asyncio.sleep(0.45)   # nhỉnh hơn ~0.35s thật + margin stream_end
+            await asyncio.sleep(1.0)   # stinger ~0.9s + margin stream_end
         except Exception as e:
             log.warning(f"[{self.channel_id}] Không phát được tiếng chuyển tiếp nhạc->tin: {e}")
         finally:
@@ -253,9 +337,49 @@ class NewsEngine:
             log.error(f"[{self.channel_id}] Lỗi phát nhạc nền: {e}")
             return False
 
+    async def _play_prefetched_next_item(self) -> bool:
+        """Phát tin đã prefetch (PCM đoạn 1 sẵn) — rút ngắn khoảng nghỉ giữa 2 tin."""
+        item = self._next_item
+        task = self._next_item_task
+        chunks_rest = self._next_item_chunks or []
+        voice = self._next_item_voice
+        accent = self._next_item_accent
+        speed = self._next_item_speed
+        self._next_item = None
+        self._next_item_task = None
+        self._next_item_chunks = None
+        self._playing_music = False
+        self._cancel_chunk_prefetch()
+        try:
+            pcm_48k = await task
+        except Exception as e:
+            log.warning(f"[{self.channel_id}] Prefetch PCM lỗi, synth lại: {e}")
+            try:
+                await self._speak_item(item)
+                return True
+            except Exception as e2:
+                log.error(f"[{self.channel_id}] Không phát được tin prefetch: {e2}")
+                return False
+        await self.state.set_now_playing(item)
+        await self._refresh_panel(self.channel_id)
+        self._chunk_queue = list(chunks_rest)
+        self._chunk_voice, self._chunk_accent, self._chunk_speed = voice, accent, speed
+        self._kick_off_prefetch()
+        try:
+            await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
+            log.info(f"[{self.channel_id}] Phát tin prefetch ngay (không chờ TTS).")
+        except Exception as e:
+            log.error(f"[{self.channel_id}] Lỗi play tin prefetch: {e}")
+            await self.state.set_now_playing(None)
+            return False
+        return True
+
     async def play_next_sequential(self) -> bool:
         """Lấy bài đầu hàng đợi và phát — dùng cho mode sequential, cả lúc
-        bấm 'Tiếp tục' lẫn lúc callback on_stream_end tự động gọi lại."""
+        bấm 'Tiếp tục' lẫn lúc callback on_stream_end tự động gọi lại.
+        Nếu đã prefetch tin kế sẵn → phát ngay, không chờ TTS."""
+        if self._next_item is not None and self._next_item_task is not None:
+            return await self._play_prefetched_next_item()
         item = await self.state.queue_pop_next()
         if not item:
             await self.state.set_now_playing(None)
@@ -286,8 +410,13 @@ class NewsEngine:
                 await self._notify("📭 Đã đọc hết tin trong hàng đợi — sẽ tự đọc tiếp khi có tin mới.")
             await self._refresh_panel(self.channel_id)
             return False
-        await self._speak_item(item)
-        return True
+        try:
+            await self._speak_item(item)
+            return True
+        except Exception as e:
+            log.error(f"[{self.channel_id}] Lỗi speak tin, bỏ qua sang tin khác: {e}")
+            await self.state.set_now_playing(None)
+            return False
 
     async def play_selected(self, guid: str) -> bool:
         """Mode pick: phát đúng 1 bài theo guid, KHÔNG tự chuyển bài kế khi
@@ -303,17 +432,20 @@ class NewsEngine:
     async def on_stream_end(self) -> None:
         """Gọi từ VoiceManager khi 1 bài phát xong. Chỉ tự chuyển bài kế ở
         mode sequential; mode pick thì dừng, chờ chọn tiếp."""
-        # Bỏ qua stream_end của tiếng chuông chuyển tiếp — không phải hết tin.
         if self._playing_chime:
             log.info(f"[{self.channel_id}] on_stream_end lúc đang chime — bỏ qua.")
             return
+        if self._advancing:
+            log.info(f"[{self.channel_id}] on_stream_end lúc đang advancing — bỏ qua.")
+            return
 
         async with self._stream_end_lock:
+            if self._playing_chime or self._advancing:
+                return
             await self._on_stream_end_locked()
 
     async def _on_stream_end_locked(self) -> None:
-        # Double-check sau khi lấy lock (chime có thể vừa bật).
-        if self._playing_chime:
+        if self._playing_chime or self._advancing:
             return
         # Còn đoạn (chunk) kế tiếp của CÙNG 1 tin đang đọc dở? (bài dài bị
         # chia nhiều đoạn TTS — xem _speak_item()). Việc này PHẢI kiểm tra
@@ -348,23 +480,42 @@ class NewsEngine:
         await self.state.set_now_playing(None)
         mode = await self.state.get_mode()
         if mode != MODE_SEQUENTIAL:
-            return   # mode pick: không làm gì thêm, chờ lệnh /list + chọn bài kế.
+            return
         playback = await self.state.get_playback()
         if playback != "playing":
             return
-        if was_music:
-            # Hết 1 bài nhạc nền — kiểm tra lại hàng đợi trước: nếu đúng
-            # lúc bài nhạc sắp hết mà có tin mới về (hiếm, race ngắn), đọc
-            # tin luôn; không thì chọn tiếp 1 bài nhạc ngẫu nhiên khác để
-            # phát nền tiếp (lặp vô hạn cho tới khi có tin, đúng yêu cầu).
-            qlen = await self.state.queue_len()
-            if qlen > 0:
-                await self._play_transition_chime()
-                await self.play_next_sequential()
+
+        # Đánh dấu advancing: stream_end khác bỏ qua; TTS timeout không kẹt forever.
+        # Tin lỗi → thử tin kế trong queue (không im).
+        self._advancing = True
+        try:
+            if was_music:
+                qlen = await self.state.queue_len()
+                if qlen > 0 or self._next_item is not None:
+                    self._playing_chime = True
+                    try:
+                        await self._play_transition_chime()
+                        ok = await self.play_next_sequential()
+                        if not ok and (await self.state.queue_len() > 0 or self._next_item is not None):
+                            await self.play_next_sequential()
+                    finally:
+                        self._playing_chime = False
+                else:
+                    await self._play_background_music()
             else:
-                await self._play_background_music()
-        else:
-            await self.play_next_sequential()
+                ok = await self.play_next_sequential()
+                if not ok and (await self.state.queue_len() > 0 or self._next_item is not None):
+                    log.info(f"[{self.channel_id}] Tin trước lỗi — thử tin kế trong queue.")
+                    await self.play_next_sequential()
+        except Exception as e:
+            log.error(f"[{self.channel_id}] Lỗi khi chuyển bài: {e}")
+            try:
+                if await self.state.queue_len() > 0 or self._next_item is not None:
+                    await self.play_next_sequential()
+            except Exception as e2:
+                log.error(f"[{self.channel_id}] Retry chuyển bài cũng lỗi: {e2}")
+        finally:
+            self._advancing = False
 
     async def cmd_play(self) -> str:
         mode = await self.state.get_mode()
@@ -394,7 +545,8 @@ class NewsEngine:
         return await self.cmd_play()
 
     async def cmd_skip(self) -> str:
-        self._cancel_chunk_prefetch()   # huỷ prefetch dở nếu đang giữa 1 tin nhiều đoạn
+        self._cancel_chunk_prefetch()
+        self._cancel_next_item_prefetch(requeue=True)
         mode = await self.state.get_mode()
         await self.voice.stop(self.channel_id)   # trigger on_stream_end tự nhiên nếu đang phát
         await self.state.set_now_playing(None)
@@ -405,6 +557,7 @@ class NewsEngine:
 
     async def cmd_stop(self) -> str:
         self._cancel_chunk_prefetch()
+        self._cancel_next_item_prefetch(requeue=True)
         self._playing_music = False
         await self.state.set_playback("idle")
         await self.state.set_now_playing(None)

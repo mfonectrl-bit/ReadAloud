@@ -17,11 +17,11 @@ PYTGCALLS_RATE = 48000
 PYTGCALLS_CHANNELS = 2
 
 
-def _tone_samples(freq: float, duration_s: float, sample_rate: int, amplitude: float = 0.35) -> list:
-    """1 tiếng sine đơn, có fade in/out 10ms để tránh tiếng "tách" (click)
-    do biên độ nhảy đột ngột ở đầu/cuối đoạn."""
+def _tone_samples(freq: float, duration_s: float, sample_rate: int,
+                  amplitude: float = 0.45, fade_s: float = 0.012) -> list:
+    """1 tiếng sine đơn, có fade in/out để tránh click."""
     n = int(sample_rate * duration_s)
-    fade = max(1, int(sample_rate * 0.01))
+    fade = max(1, int(sample_rate * fade_s))
     samples = []
     for i in range(n):
         env = 1.0
@@ -29,23 +29,48 @@ def _tone_samples(freq: float, duration_s: float, sample_rate: int, amplitude: f
             env = i / fade
         elif i > n - fade:
             env = (n - i) / fade
-        val = amplitude * env * math.sin(2 * math.pi * freq * i / sample_rate)
-        samples.append(int(val * 32767))
+        # Thêm harmonic nhẹ (octave) cho "dày" hơn, dễ nghe trên loa yếu
+        fundamental = math.sin(2 * math.pi * freq * i / sample_rate)
+        harmonic = 0.25 * math.sin(2 * math.pi * freq * 2 * i / sample_rate)
+        val = amplitude * env * (fundamental + harmonic)
+        samples.append(int(max(-1.0, min(1.0, val)) * 32767))
     return samples
 
 
-def generate_ping_pong_pcm(sample_rate: int = PYTGCALLS_RATE,
-                            channels: int = PYTGCALLS_CHANNELS) -> bytes:
-    """PCM s16le cho tiếng "ping-pong" ngắn (~0.35s): 1 tiếng cao (ping) +
-    khoảng lặng ngắn + 1 tiếng thấp hơn (pong). Dùng để báo hiệu đang
-    chuyển từ NHẠC NỀN sang ĐỌC TIN (xem core/news_engine.py::
-    _play_transition_chime) — KHÔNG dùng giữa các bản tin với nhau."""
-    ping = _tone_samples(880.0, 0.15, sample_rate)   # A5 — "ping", cao
-    gap = [0] * int(sample_rate * 0.05)
-    pong = _tone_samples(587.0, 0.15, sample_rate)   # D5 — "pong", thấp hơn
-    mono = ping + gap + pong
+def _silence(duration_s: float, sample_rate: int) -> list:
+    return [0] * int(sample_rate * duration_s)
+
+
+def _to_stereo_pcm(mono: list, channels: int) -> bytes:
     buf = array.array("h")
     for s in mono:
         for _ in range(channels):
             buf.append(s)
     return buf.tobytes()
+
+
+def generate_ping_pong_pcm(sample_rate: int = PYTGCALLS_RATE,
+                            channels: int = PYTGCALLS_CHANNELS) -> bytes:
+    """Giữ tên cũ cho tương thích — giờ gọi news stinger."""
+    return generate_news_stinger_pcm(sample_rate=sample_rate, channels=channels)
+
+
+def generate_news_stinger_pcm(sample_rate: int = PYTGCALLS_RATE,
+                               channels: int = PYTGCALLS_CHANNELS) -> bytes:
+    """PCM s16le ~0.9s — stinger 3 nốt lên (C5–E5–G5) kiểu bản tin TV/radio.
+
+    Rõ hơn ping-pong cũ (~0.35s, 2 nốt yếu):
+    - Biên độ cao hơn, có harmonic
+    - 3 nốt hợp âm major, dễ nhận là "tin sắp đọc"
+    - Kết bằng nốt dài hơn một chút
+    """
+    # C5=523.25, E5=659.25, G5=783.99
+    n1 = _tone_samples(523.25, 0.18, sample_rate, amplitude=0.42)
+    gap1 = _silence(0.04, sample_rate)
+    n2 = _tone_samples(659.25, 0.18, sample_rate, amplitude=0.48)
+    gap2 = _silence(0.04, sample_rate)
+    n3 = _tone_samples(783.99, 0.32, sample_rate, amplitude=0.52)
+    # tail silence nhỏ để stream_end không cắt đuôi
+    tail = _silence(0.08, sample_rate)
+    mono = n1 + gap1 + n2 + gap2 + n3 + tail
+    return _to_stereo_pcm(mono, channels)
