@@ -48,17 +48,10 @@ class VoiceManagerError(Exception):
 
 class VoiceManager:
     def __init__(self, telethon_client):
-        self._client = telethon_client  # giữ lại để resolve InputPeer khi join_as
         self._app = PyTgCalls(telethon_client)
         self._active_files: dict[int, str] = {}   # channel_id -> temp file đang phát (để dọn dẹp)
         self._on_stream_end: Optional[StreamEndCallback] = None
         self._started = False
-
-    async def _resolve_join_as(self, channel_id: int):
-        """Resolve channel_id (int) → InputPeer để truyền vào GroupCallConfig.
-        py-tgcalls 3.0.x không còn chấp nhận raw int cho join_as (gây
-        AttributeError: 'int' object has no attribute 'chat_id')."""
-        return await self._client.get_input_entity(channel_id)
 
     def set_stream_end_callback(self, cb: StreamEndCallback) -> None:
         self._on_stream_end = cb
@@ -130,11 +123,7 @@ class VoiceManager:
             # [VERIFY] Chữ ký play()/join_as có thể khác theo version pytgcalls
             # đã pin trong requirements.txt — nếu lỗi TypeError ở dòng này,
             # đây là đúng chỗ cần sửa (xem docstring đầu file).
-            # py-tgcalls 3.0.x: join_as phải là InputPeer, không còn raw int.
-            config = None
-            if join_as_channel:
-                join_as = await self._resolve_join_as(channel_id)
-                config = GroupCallConfig(join_as=join_as)
+            config = GroupCallConfig(join_as=channel_id) if join_as_channel else None
             await self._app.play(channel_id, stream, config=config)
             log.info(f"[{channel_id}] Đang phát ({len(pcm_bytes)} bytes PCM).")
         except Exception as e:
@@ -156,11 +145,7 @@ class VoiceManager:
         vì đây là file nguồn cố định, có thể dùng lại nhiều lần."""
         stream = MediaStream(file_path)
         try:
-            # py-tgcalls 3.0.x: join_as phải là InputPeer, không còn raw int.
-            cfg = None
-            if join_as_channel:
-                join_as = await self._resolve_join_as(channel_id)
-                cfg = GroupCallConfig(join_as=join_as)
+            cfg = GroupCallConfig(join_as=channel_id) if join_as_channel else None
             await self._app.play(channel_id, stream, config=cfg)
             log.info(f"[{channel_id}] Đang phát file nhạc nền: {os.path.basename(file_path)}")
         except Exception as e:
