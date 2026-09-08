@@ -15,10 +15,11 @@ log = get_logger("channel_manager")
 
 
 class ChannelManager:
-    def __init__(self, store: StateStore, tts: GeminiTTS, voice: VoiceManager):
+    def __init__(self, store: StateStore, tts: GeminiTTS, voice: VoiceManager, music_library=None):
         self.store = store
         self.tts = tts
         self.voice = voice
+        self.music = music_library   # BackgroundMusicLibrary hoặc None (tính năng tắt)
         self._engines: Dict[int, NewsEngine] = {}
         self._panel_refresh_cb = None
         self.voice.set_stream_end_callback(self._on_stream_end)
@@ -42,7 +43,8 @@ class ChannelManager:
         engine = self._engines.get(channel_id)
         if not engine:
             engine = NewsEngine(channel_id, self.store, self.tts, self.voice,
-                                 notify_cb=notify_cb, panel_refresh_cb=self._panel_refresh_cb)
+                                 notify_cb=notify_cb, panel_refresh_cb=self._panel_refresh_cb,
+                                 music=self.music)
             self._engines[channel_id] = engine
             log.info(f"[{channel_id}] NewsEngine mới được tạo (tổng {len(self._engines)} kênh đang active).")
         return engine
@@ -85,20 +87,10 @@ class ChannelManager:
             playback = await engine.state.get_playback()
             if playback == "playing":
                 log.info(f"[{cid}] playback='playing' lúc restart — tự phát tiếp hàng đợi (Cách B).")
-                played = await engine.play_next_sequential()
-                if not played:
-                    # Hàng đợi rỗng lúc restart: play_next_sequential() ở
-                    # trên KHÔNG có gì để phát nên KHÔNG tự join voice chat
-                    # (play_pcm() chỉ chạy khi có content thật) — nếu để vậy,
-                    # "Phát trực tiếp" chỉ bật khi có tin MỚI tới, có thể rất
-                    # lâu sau deploy dù kênh đang ở trạng thái "playing" (on
-                    # air). Chủ động join bằng đoạn im lặng ngắn ngay bây giờ.
-                    try:
-                        await self.voice.join_silent(cid)
-                        log.info(f"[{cid}] Hàng đợi rỗng lúc restart — đã chủ động join "
-                                 f"voice chat ngay (Phát trực tiếp) bằng đoạn im lặng ngắn.")
-                    except Exception as e:
-                        log.warning(f"[{cid}] Không join được voice chat ngay lúc restart "
-                                    f"(sẽ tự join khi có tin mới tới): {e}")
+                # play_next_sequential() TỰ LO đủ cả 2 trường hợp hàng đợi
+                # rỗng: thử nhạc nền trước, không có thì join_silent() giữ
+                # banner "Phát trực tiếp" — xem NewsEngine.play_next_sequential().
+                # Không cần fallback riêng ở đây nữa (tránh join 2 lần).
+                await engine.play_next_sequential()
         log.info(f"Khôi phục {len(channel_ids)} kênh từ Redis sau restart.")
         return len(channel_ids)

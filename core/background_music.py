@@ -3,21 +3,32 @@
 core/background_music.py — Danh sách nhạc nền/quảng cáo audio, phát NGẪU
 NHIÊN khi hàng đợi tin hết (xem NewsEngine._play_background_music()). Có
 tin mới về là ngắt NGAY, không đợi hết bài nhạc (xem
-NewsEngine.handle_new_message()) — đúng yêu cầu Zosh xác nhận 2026-09-07.
+NewsEngine.handle_new_message()).
 
-Nguồn (cả 2, dùng chung 1 danh sách):
-  1. File local trong thư mục config.BGMUSIC_DIR — kèm sẵn trong project,
-     luôn có mỗi lần deploy vì nằm trong image, không mất khi restart.
-  2. Link URL trong config.BGMUSIC_URLS — tải về cache cục bộ ĐÚNG 1 LẦN
-     lúc khởi động, các lần phát sau dùng lại file cache, KHÔNG tải lại
-     mỗi lần phát (tránh phụ thuộc mạng giữa lúc đang phát + tốn băng
-     thông lặp lại vô ích).
+Nguồn (dùng chung 1 pool, chọn ngẫu nhiên đều giữa tất cả):
+  1. Link URL trong config.BGMUSIC_URLS — tải về cache cục bộ ĐÚNG 1 LẦN
+     lúc khởi động, các lần phát sau dùng lại cache.
+  2. Kênh Telegram trong config.BGMUSIC_TELEGRAM_CHANNEL — Zosh tự up file
+     nhạc/quảng cáo lên kênh Telegram riêng (KHÔNG cần đụng gì tới code
+     hay deploy lại mỗi khi muốn đổi nhạc — chỉ cần up thêm/xoá bớt tin
+     nhắn trong kênh đó). Lúc khởi động, quét danh sách ID tin nhắn có
+     audio trong kênh (CHƯA tải file) — khi cần phát mới tải đúng 1 lần về
+     cache, các lần sau dùng lại. Cách này né được giới hạn dung lượng
+     build image (Render/Railway) vì không cần đóng gói file nhạc kèm
+     project nữa.
 
-Nếu KHÔNG cấu hình gì cả (thư mục rỗng/không tồn tại VÀ không có URL nào)
-→ pick_random() luôn trả None → tính năng TỰ TẮT, hành vi y hệt trước khi
-có tính năng này (im lặng chờ tin mới) — không phá gì của người không
-dùng tính năng này.
+Đã BỎ hẳn cơ chế file local kèm project (BGMUSIC_DIR) theo yêu cầu Zosh
+2026-09-08 — lý do: Render/Railway giới hạn dung lượng build image khá
+thấp (~30MB build layer ở 1 số gói), vài file nhạc là hết chỗ. Dùng
+BGMUSIC_URLS hoặc kênh Telegram không có giới hạn này (nhạc nằm ngoài
+build image, tải riêng lúc runtime vào /tmp).
+
+Nếu KHÔNG cấu hình gì cả (cả BGMUSIC_URLS rỗng lẫn không set
+BGMUSIC_TELEGRAM_CHANNEL) → pick_random() luôn trả None → tính năng TỰ
+TẮT, hành vi y hệt trước khi có tính năng này (im lặng chờ tin mới) —
+không phá gì của người không dùng tính năng này.
 """
+import glob
 import hashlib
 import os
 import random
@@ -33,26 +44,23 @@ log = get_logger("background_music")
 _AUDIO_EXTS = (".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".opus")
 _CACHE_DIR = "/tmp/bgmusic_cache"
 _DOWNLOAD_TIMEOUT = 30   # giây — nhạc/quảng cáo thường vài MB, không cần lâu hơn
+_TELEGRAM_SCAN_LIMIT = 500   # quét tối đa bấy nhiêu tin gần nhất trong kênh nhạc
 
 
 class BackgroundMusicLibrary:
-    def __init__(self):
-        self._tracks: List[str] = []
-        self._load_local_files()
+    def __init__(self, telethon_client=None):
+        """telethon_client: userbot client (đã login) — CHỈ cần nếu dùng
+        nguồn kênh Telegram (config.BGMUSIC_TELEGRAM_CHANNEL). Không dùng
+        nguồn này thì truyền None cũng được, không ảnh hưởng gì."""
+        self._url_tracks: List[str] = []          # đã tải sẵn, local path, sync
+        self._client = telethon_client
+        self._tg_channel_entity = None
+        self._tg_message_ids: List[int] = []       # CHƯA tải, chỉ lưu ID
         self._download_urls()
-        if self._tracks:
-            log.info(f"[BackgroundMusic] Sẵn sàng {len(self._tracks)} bài nhạc nền/quảng cáo.")
-        else:
-            log.info("[BackgroundMusic] Không có nguồn nhạc nào được cấu hình — tính năng tắt "
-                      "(BGMUSIC_DIR rỗng/không có file, BGMUSIC_URLS rỗng).")
-
-    def _load_local_files(self) -> None:
-        d = config.BGMUSIC_DIR
-        if not d or not os.path.isdir(d):
-            return
-        for name in sorted(os.listdir(d)):
-            if name.lower().endswith(_AUDIO_EXTS):
-                self._tracks.append(os.path.join(d, name))
+        total = len(self._url_tracks) + len(self._tg_message_ids)
+        if total:
+            log.info(f"[BackgroundMusic] Sẵn sàng {total} bài nhạc nền/quảng cáo "
+                     f"({len(self._url_tracks)} từ URL, {len(self._tg_message_ids)} chờ quét kênh Telegram).")
 
     def _download_urls(self) -> None:
         if not config.BGMUSIC_URLS:
@@ -62,24 +70,85 @@ class BackgroundMusicLibrary:
             ext = os.path.splitext(url.split("?")[0])[1].lower()
             if ext not in _AUDIO_EXTS:
                 ext = ".mp3"   # mặc định — hầu hết link quảng cáo/nhạc là mp3
-            fname = hashlib.sha1(url.encode()).hexdigest()[:16] + ext
+            fname = "url_" + hashlib.sha1(url.encode()).hexdigest()[:16] + ext
             path = os.path.join(_CACHE_DIR, fname)
             if os.path.exists(path):
-                self._tracks.append(path)
+                self._url_tracks.append(path)
                 continue
             try:
                 resp = requests.get(url, timeout=_DOWNLOAD_TIMEOUT)
                 resp.raise_for_status()
                 with open(path, "wb") as f:
                     f.write(resp.content)
-                self._tracks.append(path)
+                self._url_tracks.append(path)
                 log.info(f"[BackgroundMusic] Đã tải về cache: {url}")
             except Exception as e:
                 log.warning(f"[BackgroundMusic] Không tải được '{url}', bỏ qua nguồn này: {e}")
 
-    def pick_random(self) -> Optional[str]:
-        """Trả về path 1 file audio ngẫu nhiên, hoặc None nếu không có
-        nguồn nào (tính năng tắt)."""
-        if not self._tracks:
+    async def load_telegram_source(self) -> None:
+        """Quét kênh Telegram chứa nhạc — PHẢI gọi (await) đúng 1 lần lúc
+        khởi động, SAU khi userbot đã login (main.py gọi ngay sau
+        client.start()). Không gọi được trong __init__ vì __init__ là hàm
+        đồng bộ còn quét kênh cần gọi API bất đồng bộ của Telethon.
+        Bỏ qua êm nếu không cấu hình BGMUSIC_TELEGRAM_CHANNEL hoặc không
+        có client — tính năng chỉ dùng nguồn URL (nếu có)."""
+        if not self._client or not config.BGMUSIC_TELEGRAM_CHANNEL:
+            return
+        try:
+            entity = await self._client.get_entity(config.BGMUSIC_TELEGRAM_CHANNEL)
+        except Exception as e:
+            log.warning(f"[BackgroundMusic] Không resolve được kênh nhạc "
+                        f"'{config.BGMUSIC_TELEGRAM_CHANNEL}': {e}")
+            return
+        self._tg_channel_entity = entity
+        ids = []
+        try:
+            async for msg in self._client.iter_messages(entity, limit=_TELEGRAM_SCAN_LIMIT):
+                if msg.voice:
+                    continue   # tin nhắn thoại (voice note) — bỏ qua, không phải nhạc
+                is_audio = bool(msg.audio) or (
+                    msg.document and msg.document.mime_type
+                    and msg.document.mime_type.startswith("audio/")
+                )
+                if is_audio:
+                    ids.append(msg.id)
+        except Exception as e:
+            log.warning(f"[BackgroundMusic] Lỗi quét kênh nhạc: {e}")
+            return
+        self._tg_message_ids = ids
+        log.info(f"[BackgroundMusic] Quét kênh nhạc '{config.BGMUSIC_TELEGRAM_CHANNEL}': "
+                 f"tìm thấy {len(ids)} file audio (trong {_TELEGRAM_SCAN_LIMIT} tin gần nhất).")
+
+    async def _download_telegram_message(self, message_id: int) -> Optional[str]:
+        existing = glob.glob(os.path.join(_CACHE_DIR, f"tg_{message_id}.*"))
+        if existing:
+            return existing[0]
+        try:
+            msg = await self._client.get_messages(self._tg_channel_entity, ids=message_id)
+            if not msg:
+                log.warning(f"[BackgroundMusic] Tin nhắn nhạc id={message_id} không còn tồn tại "
+                            f"(có thể đã bị xoá khỏi kênh) — bỏ qua.")
+                return None
+            os.makedirs(_CACHE_DIR, exist_ok=True)
+            ext = msg.file.ext if (msg.file and msg.file.ext) else ".mp3"
+            dest = os.path.join(_CACHE_DIR, f"tg_{message_id}{ext}")
+            path = await self._client.download_media(msg, file=dest)
+            log.info(f"[BackgroundMusic] Đã tải nhạc từ kênh Telegram về cache (msg id={message_id}).")
+            return path
+        except Exception as e:
+            log.warning(f"[BackgroundMusic] Không tải được tin nhắn nhạc id={message_id}: {e}")
             return None
-        return random.choice(self._tracks)
+
+    async def pick_random(self) -> Optional[str]:
+        """Trả về path 1 file audio ngẫu nhiên (đã có sẵn trên đĩa, sẵn
+        sàng để VoiceManager.play_file() dùng ngay), hoặc None nếu không
+        có nguồn nào (tính năng tắt). Chọn đều giữa TOÀN BỘ pool (URL đã
+        tải sẵn + tin nhắn kênh Telegram), không ưu tiên nguồn nào."""
+        pool_size = len(self._url_tracks) + len(self._tg_message_ids)
+        if pool_size == 0:
+            return None
+        idx = random.randrange(pool_size)
+        if idx < len(self._url_tracks):
+            return self._url_tracks[idx]
+        message_id = self._tg_message_ids[idx - len(self._url_tracks)]
+        return await self._download_telegram_message(message_id)

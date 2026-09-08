@@ -162,4 +162,25 @@ def _load_admin_ids() -> set:
 
 ADMIN_USER_IDS = _load_admin_ids()
 
+# ── Nhạc nền phát khi hàng đợi rỗng ──────────────────────────────────────
+# Phát ngẫu nhiên xen giữa lúc chờ tin mới, tự ngắt ngay khi có tin về (xem
+# core/background_music.py + core/news_engine.py). Để TRỐNG CẢ 2 biến dưới
+# = tắt hẳn tính năng, hành vi y hệt trước khi có tính năng này (im lặng
+# chờ tin mới, không đổi gì).
+#
+# KHÔNG dùng file nhạc kèm project (từng cân nhắc, đã bỏ 2026-09-08) — lý
+# do: build image Render/Railway giới hạn dung lượng khá thấp, vài file
+# nhạc dễ hết chỗ. Dùng 1 trong 2 cách dưới, không cần đóng gói gì vào
+# project cả:
+def _load_bgmusic_urls() -> list:
+    raw = _env("BGMUSIC_URLS")
+    return [u.strip() for u in raw.split(",") if u.strip()]
+
+
+BGMUSIC_URLS = _load_bgmusic_urls()   # link URL nhạc/quảng cáo, phân tách dấu phẩy
+
+# Username/id kênh Telegram Zosh tự up file nhạc lên — bot (userbot) quét
+# + tải về khi cần, không cần deploy lại mỗi khi muốn đổi nhạc.
+BGMUSIC_TELEGRAM_CHANNEL = _env("BGMUSIC_TELEGRAM_CHANNEL")
+
 LOG_LEVEL = _env("LOG_LEVEL", "INFO")
