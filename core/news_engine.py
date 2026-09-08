@@ -49,6 +49,14 @@ class NewsEngine:
         # phải dọn now_playing ở restore_from_state()), nên để mặc định
         # False sau mỗi lần khởi tạo lại là đúng, không cần persist.
         self._playing_music = False
+        # True khi đang phát tiếng chuông chuyển nhạc→tin — on_stream_end
+        # PHẢI bỏ qua, nếu không sẽ coi chime là "hết bài" rồi nhảy sang
+        # nhạc/hàng đợi, làm MẤT tin vừa pop (bug log: luôn phát đúng 67200
+        # bytes = chime 0.35s rồi "Hết hàng đợi").
+        self._playing_chime = False
+        # Khoá đơn giản tránh on_stream_end chạy chồng (stop+chime+play
+        # tạo nhiều stream_end gần như cùng lúc).
+        self._stream_end_lock = asyncio.Lock()
         # Streaming/prefetch cho 1 tin nhiều đoạn (xem _speak_item() +
         # on_stream_end()) — xem CHANGELOG bug "delay 30s trước khi đọc":
         # _chunk_queue: list text các đoạn CÒN LẠI của tin đang đọc dở
@@ -95,12 +103,19 @@ class NewsEngine:
             if not now_playing:
                 if self._playing_music:
                     # Tin mới về giữa lúc đang phát nhạc nền — NGẮT NGAY,
-                    # đọc tin liền (Zosh xác nhận: không đợi hết bài nhạc).
-                    # voice.stop() y hệt cơ chế cmd_skip() đã có sẵn.
+                    # đọc tin liền. voice.stop() + chime đều fire on_stream_end
+                    # — giữ _playing_chime=True suốt đoạn chuyển tiếp tới khi
+                    # play_next bắt đầu đọc tin thật (tránh mất tin / chỉ nghe chime).
                     log.info(f"[{self.channel_id}] Tin mới về giữa lúc phát nhạc nền — ngắt nhạc, đọc tin ngay.")
                     self._playing_music = False
-                    await self.voice.stop(self.channel_id)
-                    await self._play_transition_chime()
+                    self._playing_chime = True
+                    try:
+                        await self.voice.stop(self.channel_id)
+                        await self._play_transition_chime()
+                        await self.play_next_sequential()
+                    finally:
+                        self._playing_chime = False
+                    return added
                 await self.play_next_sequential()
         return added
 
@@ -113,7 +128,7 @@ class NewsEngine:
           tự cố định — đã chốt với admin, xem CHANGELOG).
         Quyết định 1 LẦN cho cả bài (kể cả bài dài phải chia nhiều đoạn TTS)
         để giữ giọng nhất quán trong cùng 1 tin — xem _speak_item gọi hàm
-        này đúng 1 lần trước khi vào TTS (REST ưu tiên, Live fallback)."""
+        này đúng 1 lần trước khi vào GeminiTTS.synthesize_chunk_live()."""
         mode = cfg.get("mode", "auto")
         if mode == "single":
             s = cfg.get("single") or {}
@@ -151,14 +166,10 @@ class NewsEngine:
             self._prefetch_task = None
 
     async def _synth_and_convert(self, text_chunk: str, voice: str, accent: str, speed: float) -> bytes:
-        """TTS 1 đoạn + convert sang 48kHz PyTgCalls cần.
-        Ưu tiên REST (đọc nguyên văn ổn định). Fallback Live (đã có
-        system_instruction ép đọc nguyên văn) nếu REST fail."""
-        try:
-            raw_pcm = await self.tts.synthesize_chunk(text_chunk, voice=voice, accent=accent)
-        except TTSError as e:
-            log.warning(f"[{self.channel_id}] REST TTS fail, fallback Live: {e}")
-            raw_pcm = await self.tts.synthesize_chunk_live(text_chunk, voice=voice, accent=accent)
+        """TTS (Live API, 1 đoạn) + convert sang 48kHz PyTgCalls cần —
+        gộp 2 bước hay đi cùng nhau này để _kick_off_prefetch()/_speak_item()
+        gọi gọn 1 chỗ."""
+        raw_pcm = await self.tts.synthesize_chunk_live(text_chunk, voice=voice, accent=accent)
         return await pcm_to_pytgcalls(raw_pcm, speed=speed)
 
     # ── Phát 1 tin cụ thể (dùng chung cho cả 2 mode) ────────────────────
@@ -204,13 +215,26 @@ class NewsEngine:
         mới gọi phát tin — vì play_pcm() không tự block tới khi phát xong
         (chỉ start rồi return ngay, việc "phát xong" báo qua on_stream_end
         callback riêng), gọi play_pcm() lần nữa ngay lập tức sẽ CẮT NGANG
-        âm thanh đang phát dở chứ không phát nối tiếp nhau."""
+        âm thanh đang phát dở chứ không phát nối tiếp nhau.
+
+        BẮT BUỘC bật _playing_chime để on_stream_end bỏ qua event "hết bài"
+        của chính tiếng chuông — nếu không, callback sẽ tưởng hết tin thật
+        và chuyển sang nhạc nền, làm mất tin vừa nhận (log: 67200 bytes)."""
+        # Caller có thể đã bật _playing_chime (vd ngắt nhạc nền). Giữ nguyên
+        # flag — không tắt trong finally ở đây, để caller quyết định khi nào
+        # cho on_stream_end trở lại bình thường.
+        owned = not self._playing_chime
+        if owned:
+            self._playing_chime = True
         try:
             chime_pcm = generate_ping_pong_pcm()
             await self.voice.play_pcm(self.channel_id, chime_pcm, join_as_channel=True)
-            await asyncio.sleep(0.4)   # nhỉnh hơn ~0.35s thật, tránh cắt đuôi tiếng chuông
+            await asyncio.sleep(0.45)   # nhỉnh hơn ~0.35s thật + margin stream_end
         except Exception as e:
             log.warning(f"[{self.channel_id}] Không phát được tiếng chuyển tiếp nhạc->tin: {e}")
+        finally:
+            if owned:
+                self._playing_chime = False
 
     async def _play_background_music(self) -> bool:
         """Thử phát 1 bài nhạc nền ngẫu nhiên. Trả False ngay (không làm
@@ -279,6 +303,18 @@ class NewsEngine:
     async def on_stream_end(self) -> None:
         """Gọi từ VoiceManager khi 1 bài phát xong. Chỉ tự chuyển bài kế ở
         mode sequential; mode pick thì dừng, chờ chọn tiếp."""
+        # Bỏ qua stream_end của tiếng chuông chuyển tiếp — không phải hết tin.
+        if self._playing_chime:
+            log.info(f"[{self.channel_id}] on_stream_end lúc đang chime — bỏ qua.")
+            return
+
+        async with self._stream_end_lock:
+            await self._on_stream_end_locked()
+
+    async def _on_stream_end_locked(self) -> None:
+        # Double-check sau khi lấy lock (chime có thể vừa bật).
+        if self._playing_chime:
+            return
         # Còn đoạn (chunk) kế tiếp của CÙNG 1 tin đang đọc dở? (bài dài bị
         # chia nhiều đoạn TTS — xem _speak_item()). Việc này PHẢI kiểm tra
         # TRƯỚC mọi logic khác (nhạc nền/hàng đợi) vì đây vẫn là 1 tin,
