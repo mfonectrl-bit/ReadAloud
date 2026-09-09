@@ -2,6 +2,56 @@
 
 ---
 
+## [0.5.7] — 2026-09-09 — Thử nghiệm bù treble cho nhạc nền khi giảm volume
+
+### Bug (report từ bro: sau fix [0.5.6], volume giảm đúng nhưng tiếng "bí", mất nhiều treble)
+
+### Đã điều tra bằng đo đạc thật (không đoán, có phản biện qua lại với 1 AI khác)
+Dựng thí nghiệm đo năng lượng dải >8kHz (`ffmpeg highpass=f=8000 + volumedetect`)
+qua từng bước pipeline, dùng tín hiệu test có nội dung treble rõ (12kHz) trên
+nguồn 44.1kHz (bắt buộc phải resample thật):
+- File gốc chưa qua gì: -30.5dB (>8kHz).
+- Qua đúng pipeline hiện tại (`aresample=async=1`) nhưng KHÔNG áp volume:
+  -30.6dB — gần như y hệt gốc → **bước resample của mình KHÔNG làm mất
+  treble**, kể cả dùng resampler mặc định (không cần soxr — đã test thêm
+  soxr, kết quả giống hệt, không cải thiện gì).
+- Qua pipeline + `volume=0.3`: -41.0dB = đúng bằng gốc trừ
+  `20×log10(0.3)≈-10.45dB` → filter `volume=` giảm treble ĐÚNG BẰNG lượng
+  nó giảm toàn dải (tuyến tính hoàn toàn, đúng bản chất toán học của
+  filter này), không giảm treble nhiều hơn mid/bass.
+
+**Kết luận:** pipeline ffmpeg tự viết hoàn toàn "sạch", không phải nguồn
+gây mất treble. Nghi vấn còn lại (không verify được trực tiếp — sandbox
+không nghe được qua Telegram thật): AGC/noise-suppression phía
+Telegram/tgcalls hiểu nhầm treble của tín hiệu đã giảm nhỏ là tiếng
+hiss/noise nền rồi xén bớt. Đã tra `AudioDescription` struct của ntgcalls
+(binding gốc pytgcalls dùng) — chỉ có `MediaSource/Input/SampleRate/
+ChannelCount`, **không có field nào để tắt AGC/ANS** → không có cách tắt
+qua code/API, chỉ có thể "đối phó" bằng cách bù trước.
+
+### Đã sửa (1 file: `core/audio_convert.py`, hàm `convert_file_to_wav48k`)
+- Khi `volume < 1.0`: thêm `highpass=f=60` (cắt siêu trầm, nhường
+  headroom) + `treble=g=4:f=8000` (bù trước +4dB dải ≥8kHz) trước khi áp
+  `volume=`. Giữ nguyên `aresample=async=1` sẵn có (không xoá — filter
+  này chống giật/dồn tiếng khi buffer thiếu, không liên quan gì tới bug
+  treble, xoá đi sẽ regress tính năng cũ).
+- ⚠️ ĐÂY LÀ THỬ NGHIỆM (trial & error) đối phó thuật toán AGC/ANS phía
+  Telegram — không có gì đảm bảo hết hẳn "bí", có thể cần chỉnh lại
+  `g=`/`f=` sau khi bro nghe thật.
+
+### Verify đã làm (ffmpeg thật trong sandbox, không đoán)
+- Treble (>8kHz) sau khi thêm boost: -37.4dB (so với -41.0dB nếu chỉ
+  `volume=0.3` thuần) — phục hồi được ~3.6dB, gần khớp +4dB yêu cầu.
+- Test chống clipping/méo: chạy thêm 1 tín hiệu gần full-scale (mean
+  -21.1dB, max -15.1dB) qua đúng chuỗi filter mới → output max -23.3dB,
+  KHÔNG có clipping (`max_volume` vẫn cách xa 0dB).
+- `python3 -m py_compile` cả 2 file — OK. Chạy trực tiếp hàm
+  `convert_file_to_wav48k(volume=0.3)` qua code thật (không mock) — kết
+  quả đo khớp chính xác thí nghiệm độc lập ở trên (-37.4dB).
+- 🔴 CHƯA verify được bằng tai qua Telegram thật (giới hạn sandbox, không
+  có voice chat thật để nghe) — cần bro xác nhận có bớt "bí" không, và
+  báo lại nếu cần chỉnh `g=`/`f=`.
+
 ## [0.5.6] — 2026-09-09 — Fix: `BGMUSIC_VOLUME` chỉnh trên Railway không có tác dụng
 
 ### Bug (report từ bro: chỉnh `BGMUSIC_VOLUME=0.3` mà tiếng nhạc nền vẫn to y như cũ)

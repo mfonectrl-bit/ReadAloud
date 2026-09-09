@@ -1,7 +1,22 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-09
-**Current version:** v0.5.6 — fix `BGMUSIC_VOLUME` chỉnh trên Railway
+**Current version:** v0.5.7 — THỬ NGHIỆM bù treble cho nhạc nền khi
+`BGMUSIC_VOLUME` < 1.0. Sau [0.5.6], bro báo volume giảm đúng nhưng tiếng
+"bí"/mất treble. Đo đạc thật xác định: pipeline ffmpeg của mình tuyến
+tính hoàn toàn, KHÔNG phải nguồn gây mất treble (đã loại trừ bằng đo
+năng lượng >8kHz trước/sau resample, kể cả thử soxr cũng không khác gì).
+Nghi vấn còn lại — không verify trực tiếp được (sandbox không nghe qua
+Telegram thật) — là AGC/noise-suppression phía Telegram/tgcalls xén
+treble của tín hiệu đã nhỏ đi; ntgcalls không expose API tắt AGC/ANS (đã
+tra `AudioDescription` struct, không có field này). Fix: thêm
+`highpass=f=60` + `treble=g=4:f=8000` bù trước khi áp volume trong
+`convert_file_to_wav48k()` — ĐÂY LÀ THỬ-SAI đối phó thuật toán bên thứ 3,
+không đảm bảo hết hẳn. Đã verify treble phục hồi ~3.6dB + không clipping
+bằng ffmpeg thật. Xem CHANGELOG [0.5.7]. 🔴 CHƯA nghe thật qua Telegram —
+cần bro xác nhận, có thể phải chỉnh `g=`/`f=` tiếp.
+
+Kế thừa v0.5.6 — fix `BGMUSIC_VOLUME` chỉnh trên Railway
 không có tác dụng (tiếng nhạc nền vẫn to y như cũ dù đổi env). Nghi vấn:
 `voice_manager.play_file()` từng nhờ pytgcalls tự áp volume qua
 `MediaStream(..., ffmpeg_parameters="-filter:a volume=...")` — cơ chế này

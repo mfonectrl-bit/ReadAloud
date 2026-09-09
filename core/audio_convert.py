@@ -65,9 +65,24 @@ async def convert_file_to_wav48k(input_path: str, output_path: str, volume: floa
     Ở BƯỚC PHÁT (core/voice_manager.py::play_file), không áp ở đây, để tránh
     bug "giảm âm lượng 2 lần" (đã xảy ra trước đây khi bước convert VÀ bước
     phát cùng áp volume=0.40 → thực tế chỉ còn 16%).
+
+    [v0.5.7] Khi volume < 1.0: THÊM `highpass=f=60` + `treble=g=4:f=8000`
+    trước khi áp `volume=`. Lý do (verify bằng đo volumedetect thật — xem
+    CHANGELOG [0.5.6]/[0.5.7]): pipeline ffmpeg của mình đo được là TUYẾN
+    TÍNH HOÀN TOÀN, không tự làm mất treble (đã loại trừ bằng thí nghiệm đo
+    năng lượng >8kHz trước/sau resample). Hiện tượng "bí" tiếng bro nghe
+    được xảy ra Ở PHÍA SAU — nghi vấn AGC/noise-suppression của
+    Telegram/tgcalls hiểu nhầm treble của tín hiệu đã nhỏ đi là tiếng
+    hiss/noise nền rồi xén bớt (tgcalls không expose API tắt AGC/ANS — đã
+    tra `AudioDescription` struct của ntgcalls, không có field nào cho
+    việc này). `treble`/`highpass` ở đây là bù trước (pre-emphasis) — THỬ
+    NGHIỆM, không có gì đảm bảo hết hẳn "bí", cần nghe thật qua Telegram để
+    xác nhận, có thể phải chỉnh lại `g=`/`f=` sau khi bro nghe thử.
     """
     filters = ["aresample=async=1"]
     if volume and volume != 1.0:
+        filters.append("highpass=f=60")
+        filters.append("treble=g=4:f=8000")
         filters.append(f"volume={volume}")
 
     cmd = [

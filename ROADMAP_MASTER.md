@@ -2,6 +2,11 @@
 
 ## Rà soát 2026-09-09 (bro xác nhận từng mục)
 
+- [ ] 🔴 Deploy v0.5.7, xác nhận tiếng nhạc nền khi giảm `BGMUSIC_VOLUME`
+      đã bớt "bí"/mất treble chưa (thử nghiệm bù `treble=g=4:f=8000` +
+      `highpass=f=60` trong `convert_file_to_wav48k()` — đối phó AGC/
+      noise-suppression phía Telegram, KHÔNG đảm bảo hết hẳn, có thể cần
+      chỉnh lại `g=`/`f=`. Xem CHANGELOG [0.5.7]).
 - [ ] 🔴 Deploy v0.5.6, xác nhận `BGMUSIC_VOLUME` chỉnh trên Railway
       (ví dụ 0.3) có hiệu lực thật — trước đó tiếng nhạc nền không nhỏ
       lại dù đổi env (nghi vấn `ffmpeg_parameters` của pytgcalls không có
