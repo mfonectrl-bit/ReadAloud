@@ -28,6 +28,7 @@ BGMUSIC_TELEGRAM_CHANNEL) → pick_random() luôn trả None → tính năng T�
 TẮT, hành vi y hệt trước khi có tính năng này (im lặng chờ tin mới) —
 không phá gì của người không dùng tính năng này.
 """
+import asyncio  # <--- BỔ SUNG DÒNG NÀY VÀO ĐẦU FILE
 import glob
 import hashlib
 import os
