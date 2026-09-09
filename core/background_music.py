@@ -1,21 +1,21 @@
 # -*- coding: utf-8 -*-
 """
-core/background_music.py — Danh sách nhạc nền/quảng cáo audio, phát NGẪU
-NHIÊN khi hàng đợi tin hết (xem NewsEngine._play_background_music()). Có
+core/background_music.py — Danh sách nhạc nền/quảng cáo audio, phát TUẦN TỰ
+(round-robin) khi hàng đợi tin hết (xem NewsEngine._play_background_music()). Có
 tin mới về là ngắt NGAY, không đợi hết bài nhạc (xem
 NewsEngine.handle_new_message()).
 
-Nguồn (dùng chung 1 pool, chọn ngẫu nhiên đều giữa tất cả):
-  1. Link URL trong config.BGMUSIC_URLS — tải về cache cục bộ ĐÚNG 1 LẦN
-     lúc khởi động, các lần phát sau dùng lại cache.
-  2. Kênh Telegram trong config.BGMUSIC_TELEGRAM_CHANNEL — Zosh tự up file
-     nhạc/quảng cáo lên kênh Telegram riêng (KHÔNG cần đụng gì tới code
-     hay deploy lại mỗi khi muốn đổi nhạc — chỉ cần up thêm/xoá bớt tin
-     nhắn trong kênh đó). Lúc khởi động, quét danh sách ID tin nhắn có
-     audio trong kênh (CHƯA tải file) — khi cần phát mới tải đúng 1 lần về
-     cache, các lần sau dùng lại. Cách này né được giới hạn dung lượng
+Nguồn (dùng chung 1 pool, phát tuần tự theo thứ tự):
+  1. Kênh Telegram trong config.BGMUSIC_TELEGRAM_CHANNEL — ưu tiên trước.
+     Zosh tự up file nhạc/quảng cáo lên kênh Telegram riêng (KHÔNG cần đụng
+     gì tới code hay deploy lại mỗi khi muốn đổi nhạc — chỉ cần up thêm/xoá
+     bớt tin nhắn trong kênh đó). Lúc khởi động, quét danh sách ID tin nhắn
+     có audio trong kênh (CHƯA tải file) — khi cần phát mới tải đúng 1 lần
+     về cache, các lần sau dùng lại. Cách này né được giới hạn dung lượng
      build image (Render/Railway) vì không cần đóng gói file nhạc kèm
      project nữa.
+  2. Link URL trong config.BGMUSIC_URLS — tải về cache cục bộ ĐÚNG 1 LẦN
+     lúc khởi động, các lần phát sau dùng lại cache. Phát sau nguồn Telegram.
 
 Đã BỎ hẳn cơ chế file local kèm project (BGMUSIC_DIR) theo yêu cầu Zosh
 2026-09-08 — lý do: Render/Railway giới hạn dung lượng build image khá
@@ -31,7 +31,6 @@ không phá gì của người không dùng tính năng này.
 import glob
 import hashlib
 import os
-import random
 from typing import List, Optional
 
 import requests
@@ -56,6 +55,7 @@ class BackgroundMusicLibrary:
         self._client = telethon_client
         self._tg_channel_entity = None
         self._tg_message_ids: List[int] = []       # CHƯA tải, chỉ lưu ID
+        self._seq_index = 0                        # index tuần tự (round-robin)
         self._download_urls()
         total = len(self._url_tracks) + len(self._tg_message_ids)
         if total:
@@ -116,6 +116,7 @@ class BackgroundMusicLibrary:
             log.warning(f"[BackgroundMusic] Lỗi quét kênh nhạc: {e}")
             return
         self._tg_message_ids = ids
+        self._seq_index = 0   # reset index khi reload nguồn Telegram
         log.info(f"[BackgroundMusic] Quét kênh nhạc '{config.BGMUSIC_TELEGRAM_CHANNEL}': "
                  f"tìm thấy {len(ids)} file audio (trong {_TELEGRAM_SCAN_LIMIT} tin gần nhất).")
 
@@ -140,15 +141,21 @@ class BackgroundMusicLibrary:
             return None
 
     async def pick_random(self) -> Optional[str]:
-        """Trả về path 1 file audio ngẫu nhiên (đã có sẵn trên đĩa, sẵn
-        sàng để VoiceManager.play_file() dùng ngay), hoặc None nếu không
-        có nguồn nào (tính năng tắt). Chọn đều giữa TOÀN BỘ pool (URL đã
-        tải sẵn + tin nhắn kênh Telegram), không ưu tiên nguồn nào."""
-        pool_size = len(self._url_tracks) + len(self._tg_message_ids)
+        """Trả về path 1 file audio tuần tự (round-robin) — đã có sẵn trên
+        đĩa, sẵn sàng để VoiceManager.play_file() dùng ngay — hoặc None nếu
+        không có nguồn nào (tính năng tắt).
+
+        Thứ tự pool: Telegram message IDs trước, sau đó URL tracks.
+        Hết pool thì quay lại đầu. Giữ tên pick_random để tương thích chỗ gọi.
+        """
+        tg_count = len(self._tg_message_ids)
+        url_count = len(self._url_tracks)
+        pool_size = tg_count + url_count
         if pool_size == 0:
             return None
-        idx = random.randrange(pool_size)
-        if idx < len(self._url_tracks):
-            return self._url_tracks[idx]
-        message_id = self._tg_message_ids[idx - len(self._url_tracks)]
-        return await self._download_telegram_message(message_id)
+        idx = self._seq_index % pool_size
+        self._seq_index = (self._seq_index + 1) % pool_size
+        if idx < tg_count:
+            message_id = self._tg_message_ids[idx]
+            return await self._download_telegram_message(message_id)
+        return self._url_tracks[idx - tg_count]
