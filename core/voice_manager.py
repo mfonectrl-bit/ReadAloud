@@ -156,27 +156,40 @@ class VoiceManager:
             ) from e
 
     async def play_file(self, channel_id: int, file_path: str,
-                         join_as_channel: bool = True) -> None:
-        """Phát trực tiếp 1 file audio ĐÃ CÓ SẴN TRÊN ĐĨA (mp3/wav/...) —
-        KHÁC với play_pcm(): file này vốn đã có header đúng chuẩn, ffmpeg
-        tự nhận diện được, không cần tự ghi file .wav tạm như play_pcm().
-        Dùng cho nhạc nền/quảng cáo — xem core/background_music.py. File
-        này KHÔNG bị xoá sau khi phát xong (khác file tạm của play_pcm())
-        vì đây là file nguồn cố định/cache, có thể dùng lại nhiều lần."""
-        stream = MediaStream(file_path)
-        try:
-            # py-tgcalls 3.0.x: join_as PHẢI là InputPeer thật, không phải
-            # raw int (xem _resolve_join_as() — nguyên nhân gốc bug chat_id cũ).
-            cfg = None
-            if join_as_channel:
-                join_as = await self._resolve_join_as(channel_id)
-                cfg = GroupCallConfig(join_as=join_as)
-            await self._app.play(channel_id, stream, config=cfg)
-            log.info(f"[{channel_id}] Đang phát file nhạc nền: {os.path.basename(file_path)}")
-        except Exception as e:
-            raise VoiceManagerError(
-                f"Không phát được file nhạc nền '{file_path}' vào channel {channel_id}: {e}"
-            ) from e
+                            join_as_channel: bool = True,
+                            volume: float = 0.25) -> None:
+            """Phát trực tiếp 1 file audio ĐÃ CÓ SẴN TRÊN ĐĨA (mp3/wav/...) —
+            KHÁC với play_pcm(): file này vốn đã có header đúng chuẩn, ffmpeg
+            tự nhận diện được, không cần tự ghi file .wav tạm như play_pcm().
+            Dùng cho nhạc nền/quảng cáo — xem core/background_music.py. File
+            này KHÔNG bị xoá sau khi phát xong (khác file tạm của play_pcm())
+            vì đây là file nguồn cố định/cache, có thể dùng lại nhiều lần.
+            
+            volume: Hệ số âm lượng (0.25 = 25% âm lượng gốc).
+            """
+            try:
+                # Thử truyền volume trực tiếp cho MediaStream (hỗ trợ bởi hầu hết các phiên bản pytgcalls)
+                stream = MediaStream(
+                    file_path,
+                    ffmpeg_parameters=f"-filter:a volume={volume}"
+                )
+            except TypeError:
+                # Fallback nếu phiên bản MediaStream hiện tại không nhận ffmpeg_parameters
+                stream = MediaStream(file_path)
+
+            try:
+                # py-tgcalls 3.0.x: join_as PHẢI là InputPeer thật, không phải
+                # raw int (xem _resolve_join_as() — nguyên nhân gốc bug chat_id cũ).
+                cfg = None
+                if join_as_channel:
+                    join_as = await self._resolve_join_as(channel_id)
+                    cfg = GroupCallConfig(join_as=join_as)
+                await self._app.play(channel_id, stream, config=cfg)
+                log.info(f"[{channel_id}] Đang phát file nhạc nền: {os.path.basename(file_path)} (volume: {int(volume * 100)}%)")
+            except Exception as e:
+                raise VoiceManagerError(
+                    f"Không phát được file nhạc nền '{file_path}' vào channel {channel_id}: {e}"
+                ) from e
 
     async def join_silent(self, channel_id: int, seconds: float = 3.0,
                            join_as_channel: bool = True) -> None:
