@@ -28,7 +28,7 @@ BGMUSIC_TELEGRAM_CHANNEL) → pick_random() luôn trả None → tính năng T�
 TẮT, hành vi y hệt trước khi có tính năng này (im lặng chờ tin mới) —
 không phá gì của người không dùng tính năng này.
 """
-import asyncio  # <--- BỔ SUNG DÒNG NÀY VÀO ĐẦU FILE
+import asyncio
 import glob
 import hashlib
 import os
@@ -39,6 +39,7 @@ import requests
 import config
 from logger import get_logger
 from core.audio_convert import convert_file_to_wav48k
+from core.fast_telethon import download_media_fast
 
 log = get_logger("background_music")
 
@@ -154,9 +155,8 @@ class BackgroundMusicLibrary:
             raw_dest = os.path.join(_CACHE_DIR, f"tg_{message_id}_raw{ext}")
             wav_dest = os.path.join(_CACHE_DIR, f"tg_{message_id}_converted.wav")
             
-            # --- TĂNG TỐC TẢI TỪ TELEGRAM ---
-            # Sử dụng cryptg đã được tự động áp dụng khi cài qua requirements.txt
-            path = await self._client.download_media(msg, file=raw_dest)
+            # --- TĂNG TỐC TẢI TỪ TELEGRAM BẰNG FAST TELETHON ---
+            path = await download_media_fast(self._client, msg, raw_dest)
             if not path or not os.path.exists(path):
                 return None
                 
