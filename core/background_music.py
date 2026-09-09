@@ -71,6 +71,8 @@ class BackgroundMusicLibrary:
         self._tg_message_ids: List[int] = []       # CHƯA tải, chỉ lưu ID
         self._seq_index = 0                        # index tuần tự (round-robin)
         self._download_urls()
+        # LƯU TASK ĐANG PREFETCH (thay vì lưu string path)
+        self._prefetch_task: Optional[asyncio.Task] = None
         self._prefetched_path: Optional[str] = None
         total = len(self._url_tracks) + len(self._tg_message_ids)
         if total:
@@ -151,7 +153,8 @@ class BackgroundMusicLibrary:
             raw_dest = os.path.join(_CACHE_DIR, f"tg_{message_id}_raw{ext}")
             wav_dest = os.path.join(_CACHE_DIR, f"tg_{message_id}_converted.wav")
             
-            # Tải file gốc về
+            # --- TĂNG TỐC TẢI TỪ TELEGRAM ---
+            # Sử dụng cryptg đã được tự động áp dụng khi cài qua requirements.txt
             path = await self._client.download_media(msg, file=raw_dest)
             if not path or not os.path.exists(path):
                 return None
@@ -167,7 +170,7 @@ class BackgroundMusicLibrary:
                     pass
 
             if ok and os.path.exists(wav_dest):
-                log.info(f"[BackgroundMusic] Đã tải và chuẩn hóa nhạc Telegram (msg id={message_id}) -> WAV 48kHz.")
+                log.info(f"[BackgroundMusic] Đã tải & convert siêu tốc nhạc Telegram (msg id={message_id}) -> WAV 48kHz.")
                 return wav_dest
             return None
         except Exception as e:
@@ -175,44 +178,58 @@ class BackgroundMusicLibrary:
             return None
 
     async def prefetch_next(self) -> Optional[str]:
-        """Tải trước bài nhạc nền tiếp theo vào cache để chuẩn bị phát ngay."""
-        tg_count = len(self._tg_message_ids)
-        url_count = len(self._url_tracks)
-        pool_size = tg_count + url_count
-        if pool_size == 0:
-            self._prefetched_path = None
-            return None
-
-        # Lấy index tuần tự tiếp theo
-        idx = self._seq_index % pool_size
-        if idx < tg_count:
-            message_id = self._tg_message_ids[idx]
-            self._prefetched_path = await self._download_telegram_message(message_id)
-        else:
-            self._prefetched_path = self._url_tracks[idx - tg_count]
-        return self._prefetched_path
-
-    async def pick_random(self) -> Optional[str]:
-        """Lấy bài nhạc nền đã prefetch sẵn. Nếu chưa prefetch thì mới tải."""
-        if self._prefetched_path:
-            path = self._prefetched_path
-            self._prefetched_path = None
-            # Tăng index tuần tự sau khi đã sử dụng file prefetch
-            tg_count = len(self._tg_message_ids)
-            url_count = len(self._url_tracks)
-            pool_size = tg_count + url_count
-            if pool_size > 0:
-                self._seq_index = (self._seq_index + 1) % pool_size
-            return path
-
-        # Fallback nếu chưa prefetch
+        """Kích hoạt Task tải/convert ngầm bài tiếp theo."""
         tg_count = len(self._tg_message_ids)
         url_count = len(self._url_tracks)
         pool_size = tg_count + url_count
         if pool_size == 0:
             return None
+
+        # Nếu đã có 1 task prefetch đang chạy/hoàn thành -> không tạo lại
+        if self._prefetch_task and not self._prefetch_task.done():
+            return None
+
         idx = self._seq_index % pool_size
         self._seq_index = (self._seq_index + 1) % pool_size
+
+        # Tạo Task chạy ngầm thực sự cho Telegram / URL
+        if idx < tg_count:
+            message_id = self._tg_message_ids[idx]
+            self._prefetch_task = asyncio.create_task(self._download_telegram_message(message_id))
+        else:
+            url_path = self._url_tracks[idx - tg_count]
+            # Tạo task giả lập trả về path cho URL
+            fut = asyncio.Future()
+            fut.set_result(url_path)
+            self._prefetch_task = fut
+
+        return None
+
+    async def pick_random(self) -> Optional[str]:
+        """Lấy bài nhạc đã prefetch. Đợi task prefetch hoàn tất nếu chưa xong."""
+        path = None
+        if self._prefetch_task:
+            try:
+                # Await trực tiếp Task prefetch (nếu đã xong -> lấy luôn 0ms, nếu đang convert -> chờ nốt)
+                path = await self._prefetch_task
+            except Exception as e:
+                log.warning(f"[BackgroundMusic] Prefetch task lỗi: {e}")
+            finally:
+                self._prefetch_task = None
+
+        if path and os.path.exists(path):
+            return path
+
+        # Fallback nếu chưa từng gọi prefetch_next()
+        tg_count = len(self._tg_message_ids)
+        url_count = len(self._url_tracks)
+        pool_size = tg_count + url_count
+        if pool_size == 0:
+            return None
+            
+        idx = self._seq_index % pool_size
+        self._seq_index = (self._seq_index + 1) % pool_size
+        
         if idx < tg_count:
             message_id = self._tg_message_ids[idx]
             return await self._download_telegram_message(message_id)
