@@ -42,7 +42,7 @@ _MULTI_LINK_PHRASE = re.compile(r"(?:Xem link ở bản tin[\s.,;:]*){2,}", re.I
 # ngắn tùy TTS, người nghe cảm thấy không liền mạch/real-time. Giờ TTS chạy
 # NGẦM trước (xem _prepare_item_audio), bíp chỉ phát khi audio đã sẵn sàng,
 # rồi chờ đúng khoảng CỐ ĐỊNH này (ngắn, đoán trước được) mới đọc.
-_CHIME_TO_READ_DELAY_S = 0.0
+_CHIME_TO_READ_DELAY_S = 1.0
 
 
 def clean_for_speech(text: str) -> str:
