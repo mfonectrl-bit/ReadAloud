@@ -22,27 +22,23 @@ PYTGCALLS_SAMPLE_FMT = "s16le"
 class AudioConvertError(Exception):
     pass
 
-
 async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int = 1,
                             speed: float = 1.0) -> bytes:
-    """Resample PCM s16le mono @ src_rate -> PCM s16le stereo @ 48kHz.
-    Tuỳ chọn áp thêm tốc độ đọc (speed != 1.0) bằng atempo filter — gộp
-    chung 1 lệnh ffmpeg với resample (đỡ tốn thêm 1 lần gọi subprocess
-    riêng). atempo chỉ hỗ trợ 0.5–2.0 trong 1 lần áp, tự clamp về khoảng
-    này nếu giá trị truyền vào vượt ngưỡng (xem config.TTS_SPEED_MIN/MAX).
-
-    Dùng ffmpeg đọc raw PCM từ stdin, ghi raw PCM ra stdout — không tạo file
-    tạm, phù hợp chạy nhiều lượt liên tiếp trên container ephemeral disk.
-    """
     src_rate = src_rate or TTS_SAMPLE_RATE
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-f", "s16le", "-ar", str(src_rate), "-ac", str(src_channels),
         "-i", "pipe:0",
     ]
+    
+    # Xử lý audio filter: Thêm aresample=async=1 để giữ tốc độ ổn định khi giật/mất buffer
+    filters = ["aresample=async=1"]
     if speed and abs(speed - 1.0) >= 0.02:
         speed_clamped = max(0.5, min(2.0, speed))
-        cmd += ["-filter:a", f"atempo={speed_clamped:.3f}"]
+        filters.append(f"atempo={speed_clamped:.3f}")
+        
+    cmd += ["-af", ",".join(filters)]
+    
     cmd += [
         "-f", PYTGCALLS_SAMPLE_FMT, "-ar", str(PYTGCALLS_RATE), "-ac", str(PYTGCALLS_CHANNELS),
         "pipe:1",
@@ -59,3 +55,24 @@ async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int 
     if not stdout:
         raise AudioConvertError("ffmpeg trả về audio rỗng — kiểm tra lại PCM đầu vào từ TTS.")
     return stdout
+
+async def convert_file_to_wav48k(input_path: str, output_path: str) -> bool:
+    """Chuyển đổi bất kỳ file audio nào (m4a, opus, mp3, flac...) sang WAV 48kHz Stereo 16-bit chuẩn cho PyTgCalls."""
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", input_path,
+        "-af", "aresample=async=1",
+        "-ar", str(PYTGCALLS_RATE), "-ac", str(PYTGCALLS_CHANNELS),
+        "-f", "wav",
+        output_path
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        log.error(f"Lỗi convert file audio '{input_path}': {stderr.decode(errors='ignore')[:500]}")
+        return False
+    return True

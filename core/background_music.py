@@ -37,6 +37,7 @@ import requests
 
 import config
 from logger import get_logger
+from core.audio_convert import convert_file_to_wav48k
 
 log = get_logger("background_music")
 
@@ -121,23 +122,42 @@ class BackgroundMusicLibrary:
                  f"tìm thấy {len(ids)} file audio (trong {_TELEGRAM_SCAN_LIMIT} tin gần nhất).")
 
     async def _download_telegram_message(self, message_id: int) -> Optional[str]:
-        existing = glob.glob(os.path.join(_CACHE_DIR, f"tg_{message_id}.*"))
+        # Tìm file wav chuẩn hóa sẵn trong cache
+        existing = glob.glob(os.path.join(_CACHE_DIR, f"tg_{message_id}_converted.wav"))
         if existing:
             return existing[0]
         try:
             msg = await self._client.get_messages(self._tg_channel_entity, ids=message_id)
             if not msg:
-                log.warning(f"[BackgroundMusic] Tin nhắn nhạc id={message_id} không còn tồn tại "
-                            f"(có thể đã bị xoá khỏi kênh) — bỏ qua.")
+                log.warning(f"[BackgroundMusic] Tin nhắn nhạc id={message_id} không còn tồn tại.")
                 return None
             os.makedirs(_CACHE_DIR, exist_ok=True)
+            
             ext = msg.file.ext if (msg.file and msg.file.ext) else ".mp3"
-            dest = os.path.join(_CACHE_DIR, f"tg_{message_id}{ext}")
-            path = await self._client.download_media(msg, file=dest)
-            log.info(f"[BackgroundMusic] Đã tải nhạc từ kênh Telegram về cache (msg id={message_id}).")
-            return path
+            raw_dest = os.path.join(_CACHE_DIR, f"tg_{message_id}_raw{ext}")
+            wav_dest = os.path.join(_CACHE_DIR, f"tg_{message_id}_converted.wav")
+            
+            # Tải file gốc về
+            path = await self._client.download_media(msg, file=raw_dest)
+            if not path or not os.path.exists(path):
+                return None
+                
+            # Convert sang định dạng WAV 48kHz Stereo chuẩn
+            ok = await convert_file_to_wav48k(path, wav_dest)
+            
+            # Dọn dẹp file raw sau khi convert xong
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+            if ok and os.path.exists(wav_dest):
+                log.info(f"[BackgroundMusic] Đã tải và chuẩn hóa nhạc Telegram (msg id={message_id}) -> WAV 48kHz.")
+                return wav_dest
+            return None
         except Exception as e:
-            log.warning(f"[BackgroundMusic] Không tải được tin nhắn nhạc id={message_id}: {e}")
+            log.warning(f"[BackgroundMusic] Không tải/convert được tin nhắn nhạc id={message_id}: {e}")
             return None
 
     async def pick_random(self) -> Optional[str]:
