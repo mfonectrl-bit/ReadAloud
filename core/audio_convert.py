@@ -56,12 +56,19 @@ async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int 
         raise AudioConvertError("ffmpeg trả về audio rỗng — kiểm tra lại PCM đầu vào từ TTS.")
     return stdout
 
-async def convert_file_to_wav48k(input_path: str, output_path: str) -> bool:
-    """Chuyển đổi bất kỳ file audio nào (m4a, opus, mp3, flac...) sang WAV 48kHz Stereo 16-bit chuẩn cho PyTgCalls."""
+async def convert_file_to_wav48k(input_path: str, output_path: str, volume: float = 0.25) -> bool:
+    """Chuyển đổi bất kỳ file audio nào (m4a, opus, mp3, flac...) sang WAV 48kHz Stereo 16-bit chuẩn cho PyTgCalls.
+    
+    volume: Hệ số âm lượng (mặc định 0.25 = 25% âm lượng gốc, tức giảm 75%).
+    """
+    filters = ["aresample=async=1"]
+    if volume and volume != 1.0:
+        filters.append(f"volume={volume}")
+
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-i", input_path,
-        "-af", "aresample=async=1",
+        "-af", ",".join(filters),
         "-ar", str(PYTGCALLS_RATE), "-ac", str(PYTGCALLS_CHANNELS),
         "-f", "wav",
         output_path

@@ -48,6 +48,37 @@ _TELEGRAM_SCAN_LIMIT = 500   # quét tối đa bấy nhiêu tin gần nhất tro
 
 
 class BackgroundMusicLibrary:
+
+    class BackgroundMusicLibrary:
+    @staticmethod
+    def clear_cache() -> None:
+        """Xóa toàn bộ file cache nhạc nền cũ khi khởi động."""
+        if os.path.exists(_CACHE_DIR):
+            for f in glob.glob(os.path.join(_CACHE_DIR, "*")):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+            log.info("[BackgroundMusic] Đã dọn dẹp toàn bộ cache nhạc nền cũ.")
+
+    def __init__(self, telethon_client=None):
+        """telethon_client: userbot client (đã login) — CHỈ cần nếu dùng
+        nguồn kênh Telegram (config.BGMUSIC_TELEGRAM_CHANNEL). Không dùng
+        nguồn này thì truyền None cũng được, không ảnh hưởng gì."""
+        self.clear_cache()  # <--- TỰ ĐỘNG DỌN CACHE CŨ TẠI ĐÂY
+
+        self._url_tracks: List[str] = []          # đã tải sẵn, local path, sync
+        self._client = telethon_client
+        self._tg_channel_entity = None
+        self._tg_message_ids: List[int] = []       # CHƯA tải, chỉ lưu ID
+        self._seq_index = 0                        # index tuần tự (round-robin)
+        self._download_urls()
+        self._prefetched_path: Optional[str] = None
+        total = len(self._url_tracks) + len(self._tg_message_ids)
+        if total:
+            log.info(f"[BackgroundMusic] Sẵn sàng {total} bài nhạc nền/quảng cáo "
+                     f"({len(self._url_tracks)} từ URL, {len(self._tg_message_ids)} chờ quét kênh Telegram).")
+            
     def __init__(self, telethon_client=None):
         """telethon_client: userbot client (đã login) — CHỈ cần nếu dùng
         nguồn kênh Telegram (config.BGMUSIC_TELEGRAM_CHANNEL). Không dùng
