@@ -7,7 +7,7 @@ import os
 from typing import Optional
 from telethon import TelegramClient
 from telethon.tl.types import Message
-from FastTelethonhelper import FastTelethon
+from FastTelethonhelper import download_file
 
 from logger import get_logger
 
@@ -23,9 +23,10 @@ async def download_media_fast(client: TelegramClient, message: Message, output_p
         return None
 
     try:
-        # FastTelethon hỗ trợ truyền message hoặc location để tải đa luồng
-        res = await FastTelethon.download_media(client, message, output_path)
-        if res and os.path.exists(output_path):
+        with open(output_path, "wb") as out_file:
+            await download_file(client, message.media, out_file)
+            
+        if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
             return output_path
     except Exception as e:
         log.warning(f"[FastTelethon] Tải đa luồng thất bại ({e}), thử lại với download_media mặc định...")
