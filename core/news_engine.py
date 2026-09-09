@@ -42,7 +42,7 @@ _MULTI_LINK_PHRASE = re.compile(r"(?:Xem link ở bản tin[\s.,;:]*){2,}", re.I
 # ngắn tùy TTS, người nghe cảm thấy không liền mạch/real-time. Giờ TTS chạy
 # NGẦM trước (xem _prepare_item_audio), bíp chỉ phát khi audio đã sẵn sàng,
 # rồi chờ đúng khoảng CỐ ĐỊNH này (ngắn, đoán trước được) mới đọc.
-_CHIME_TO_READ_DELAY_S = 2.0
+_CHIME_TO_READ_DELAY_S = 0.0
 
 
 def clean_for_speech(text: str) -> str:
@@ -411,33 +411,19 @@ class NewsEngine:
             await self.state.set_now_playing(None)
 
     async def _play_transition_chime(self) -> None:
-        """Phát tiếng "ping-pong" ngắn (~0.35s) báo hiệu đang chuyển từ
-        NHẠC NỀN sang ĐỌC TIN — CHỈ đúng khoảnh khắc chuyển tiếp này (đã
-        chốt với admin: KHÔNG phát ping-pong giữa các bản tin với nhau,
-        chỉ lúc nhạc->tin). Chờ đúng thời gian tiếng chuông phát xong rồi
-        mới gọi phát tin — vì play_pcm() không tự block tới khi phát xong
-        (chỉ start rồi return ngay, việc "phát xong" báo qua on_stream_end
-        callback riêng), gọi play_pcm() lần nữa ngay lập tức sẽ CẮT NGANG
-        âm thanh đang phát dở chứ không phát nối tiếp nhau.
-
-        BẮT BUỘC bật _playing_chime để on_stream_end bỏ qua event "hết bài"
-        của chính tiếng chuông — nếu không, callback sẽ tưởng hết tin thật
-        và chuyển sang nhạc nền, làm mất tin vừa nhận (log: chỉ nghe chime)."""
-        # Caller có thể đã bật _playing_chime (vd ngắt nhạc nền). Giữ nguyên
-        # flag — không tắt trong finally ở đây, để caller quyết định khi nào
-        # cho on_stream_end trở lại bình thường.
-        owned = not self._playing_chime
-        if owned:
-            self._playing_chime = True
-        try:
-            chime_pcm = generate_news_stinger_pcm()
-            await self.voice.play_pcm(self.channel_id, chime_pcm, join_as_channel=True)
-            await asyncio.sleep(0.75)   # stinger ~0.7s + margin
-        except Exception as e:
-            log.warning(f"[{self.channel_id}] Không phát được tiếng chuyển tiếp nhạc->tin: {e}")
-        finally:
+            """Phát tiếng ping-pong 3 nốt ngắn chuyển từ NHẠC NỀN sang ĐỌC TIN."""
+            owned = not self._playing_chime
             if owned:
-                self._playing_chime = False
+                self._playing_chime = True
+            try:
+                chime_pcm = generate_news_stinger_pcm()
+                await self.voice.play_pcm(self.channel_id, chime_pcm, join_as_channel=True)
+                await asyncio.sleep(0.75)   # Phát đủ thời lượng 3 nốt stinger (~0.7s)
+            except Exception as e:
+                log.warning(f"[{self.channel_id}] Không phát được tiếng chuyển tiếp nhạc->tin: {e}")
+            finally:
+                if owned:
+                    self._playing_chime = False
 
     async def _play_background_music(self) -> bool:
         """Thử phát 1 bài nhạc nền ngẫu nhiên. Trả False ngay (không làm
