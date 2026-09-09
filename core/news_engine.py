@@ -338,17 +338,24 @@ class NewsEngine:
 
     # ── Phát 1 tin cụ thể (dùng chung cho cả 2 mode) ────────────────────
     async def _speak_item(self, item: dict) -> None:
-        self._playing_music = False
-        self._cancel_chunk_prefetch()
-        prepared = await self._prepare_item_audio(item)
-        if not prepared:
-            self._chunk_queue = None
-            return
-        pcm_48k, chunks_rest, voice, accent, speed = prepared
-        self._chunk_queue = chunks_rest
-        self._chunk_voice, self._chunk_accent, self._chunk_speed = voice, accent, speed
-        self._kick_off_prefetch()
-        await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
+            self._playing_music = False
+            self._cancel_chunk_prefetch()
+            prepared = await self._prepare_item_audio(item)
+            if not prepared:
+                self._chunk_queue = None
+                return
+            pcm_48k, chunks_rest, voice, accent, speed = prepared
+            self._chunk_queue = chunks_rest
+            self._chunk_voice, self._chunk_accent, self._chunk_speed = voice, accent, speed
+            
+            # Bắt đầu prefetch đoạn tiếp theo của tin
+            self._kick_off_prefetch()
+
+            # KÍCH HOẠT PREFETCH NHẠC NỀN: Tải trước bài nhạc nền mới ngay khi đọc tin
+            if self.music:
+                asyncio.create_task(self.music.prefetch_next())
+
+            await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
 
     async def _interrupt_music_and_speak(self) -> None:
         """Tin mới về giữa lúc đang phát nhạc nền: KHÔNG dừng nhạc/bíp NGAY

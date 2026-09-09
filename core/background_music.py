@@ -58,6 +58,7 @@ class BackgroundMusicLibrary:
         self._tg_message_ids: List[int] = []       # CHƯA tải, chỉ lưu ID
         self._seq_index = 0                        # index tuần tự (round-robin)
         self._download_urls()
+        self._prefetched_path: Optional[str] = None
         total = len(self._url_tracks) + len(self._tg_message_ids)
         if total:
             log.info(f"[BackgroundMusic] Sẵn sàng {total} bài nhạc nền/quảng cáo "
@@ -160,14 +161,38 @@ class BackgroundMusicLibrary:
             log.warning(f"[BackgroundMusic] Không tải/convert được tin nhắn nhạc id={message_id}: {e}")
             return None
 
-    async def pick_random(self) -> Optional[str]:
-        """Trả về path 1 file audio tuần tự (round-robin) — đã có sẵn trên
-        đĩa, sẵn sàng để VoiceManager.play_file() dùng ngay — hoặc None nếu
-        không có nguồn nào (tính năng tắt).
+    async def prefetch_next(self) -> Optional[str]:
+            """Tải trước bài nhạc nền tiếp theo vào cache để chuẩn bị phát ngay."""
+            tg_count = len(self._tg_message_ids)
+            url_count = len(self._url_tracks)
+            pool_size = tg_count + url_count
+            if pool_size == 0:
+                self._prefetched_path = None
+                return None
 
-        Thứ tự pool: Telegram message IDs trước, sau đó URL tracks.
-        Hết pool thì quay lại đầu. Giữ tên pick_random để tương thích chỗ gọi.
-        """
+            # Lấy index tuần tự tiếp theo nhưng chưa tăng self._seq_index vội (hoặc tính trước)
+            idx = self._seq_index % pool_size
+            if idx < tg_count:
+                message_id = self._tg_message_ids[idx]
+                self._prefetched_path = await self._download_telegram_message(message_id)
+            else:
+                self._prefetched_path = self._url_tracks[idx - tg_count]
+            return self._prefetched_path
+
+    async def pick_random(self) -> Optional[str]:
+        """Lấy bài nhạc nền đã prefetch sẵn. Nếu chưa prefetch thì mới tải."""
+        if self._prefetched_path:
+            path = self._prefetched_path
+            self._prefetched_path = None
+            # Tăng index tuần tự sau khi đã sử dụng file prefetch
+            tg_count = len(self._tg_message_ids)
+            url_count = len(self._url_tracks)
+            pool_size = tg_count + url_count
+            if pool_size > 0:
+                self._seq_index = (self._seq_index + 1) % pool_size
+            return path
+
+        # Fallback nếu chưa prefetch
         tg_count = len(self._tg_message_ids)
         url_count = len(self._url_tracks)
         pool_size = tg_count + url_count
