@@ -56,10 +56,15 @@ async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int 
         raise AudioConvertError("ffmpeg trả về audio rỗng — kiểm tra lại PCM đầu vào từ TTS.")
     return stdout
 
-async def convert_file_to_wav48k(input_path: str, output_path: str, volume: float = 0.40) -> bool:
+async def convert_file_to_wav48k(input_path: str, output_path: str, volume: float = 1.0) -> bool:
     """Chuyển đổi bất kỳ file audio nào (m4a, opus, mp3, flac...) sang WAV 48kHz Stereo 16-bit chuẩn cho PyTgCalls.
-    
-    volume: Hệ số âm lượng (mặc định 0.40 = 40% âm lượng gốc, tức giảm 60%).
+
+    volume: Hệ số âm lượng áp lúc convert. MẶC ĐỊNH 1.0 (KHÔNG giảm âm lượng
+    ở bước này) — file cache giữ nguyên âm lượng gốc. Việc giảm âm lượng
+    nhạc nền khi phát ra kênh do config.BGMUSIC_VOLUME quyết định và được áp
+    Ở BƯỚC PHÁT (core/voice_manager.py::play_file), không áp ở đây, để tránh
+    bug "giảm âm lượng 2 lần" (đã xảy ra trước đây khi bước convert VÀ bước
+    phát cùng áp volume=0.40 → thực tế chỉ còn 16%).
     """
     filters = ["aresample=async=1"]
     if volume and volume != 1.0:

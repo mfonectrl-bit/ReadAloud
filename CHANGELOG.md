@@ -2,6 +2,67 @@
 
 ---
 
+## [0.5.4] — 2026-09-09 — Fix: âm lượng nhạc nền bị giảm 2 lần + thêm biến env `BGMUSIC_VOLUME`
+
+### Đồng bộ lại (retroactive) — bro tự sửa trước đó trong ngày, CHƯA ghi log
+Trước khi Claude vào phiên này, bro đã tự chỉnh 3 việc trực tiếp trên
+code, chưa ghi changelog (đã đối chiếu qua `git log` để lấy lại đúng nội
+dung, không đoán):
+- Đổi `background_music.py` sang phát **tuần tự (round-robin)** theo
+  `_seq_index % pool_size` thay vì random như trước.
+- Chỉnh hệ số giảm âm lượng nhạc nền từ 0.25 → 0.40 (tưởng là 40% âm
+  lượng gốc — thực tế KHÔNG đúng, xem bug bên dưới).
+- `BackgroundMusicLibrary.clear_cache()` — xoá cache nhạc nền cũ trong
+  `/tmp/bgmusic_cache` mỗi lần app khởi động (KHÔNG phải Redis Cloud —
+  đây là cache file tạm trên đĩa container, Redis chỉ giữ state
+  queue/playback/mode).
+
+### Bug phát hiện được (verify bằng ffmpeg thật, không đoán)
+Âm lượng nhạc nền bị áp giảm **2 LẦN chồng nhau**:
+1. `core/audio_convert.py::convert_file_to_wav48k()` bake `volume=0.40`
+   thẳng vào file WAV lúc convert/cache.
+2. `core/voice_manager.py::play_file()` áp thêm 1 lớp filter
+   `volume=0.40` nữa lúc phát file đó ra kênh.
+
+→ Âm lượng thực tế phát ra = 0.40 × 0.40 = **16% âm lượng gốc**, không
+phải 40% như comment/log ghi. Verify bằng `ffmpeg -af volumedetect` với
+file sine wave test: mean_volume tụt xuống **-40dB** (bug) thay vì đúng
+**-32dB** (40% thật, tính theo công thức 20×log10(0.4) ≈ -7.96dB so với
+gốc -24.1dB).
+
+### Đã sửa (3 file: `config.py`, `core/audio_convert.py`, `core/voice_manager.py`)
+- Thêm `config.BGMUSIC_VOLUME` — đọc từ biến env `BGMUSIC_VOLUME` (Railway
+  → Settings → Variables), mặc định `0.40`, tự clamp về khoảng 0.0–1.0
+  nếu set giá trị sai.
+- `convert_file_to_wav48k()`: bỏ hẳn việc bake volume lúc convert (default
+  đổi thành `1.0` = giữ nguyên âm lượng gốc trong file cache).
+- `play_file()`: đây là **NƠI DUY NHẤT** áp giảm âm lượng, mặc định lấy
+  từ `config.BGMUSIC_VOLUME` thay vì hardcode `0.40`.
+- Lý do áp ở bước phát thay vì bước convert: file convert được cache lại
+  trên đĩa, nếu bake volume vào cache thì đổi biến env xong mà cache cũ
+  chưa bị xoá sẽ không có tác dụng ngay. Áp ở bước phát thì đổi biến env
+  trên Railway có hiệu lực NGAY từ lần phát tiếp theo, không phụ thuộc
+  cache.
+
+### Verify
+- `py_compile` toàn bộ project: PASS.
+- Test thật bằng `ffmpeg -af volumedetect` với file sine wave 1s:
+  - Sau convert (fix mới): mean_volume giữ nguyên -24.1dB (KHÔNG bị giảm,
+    đúng kỳ vọng volume=1.0).
+  - Áp filter volume=0.40 1 lần (fix mới, mô phỏng `play_file`):
+    -32.0dB — đúng khớp tính toán lý thuyết cho mức 40%.
+  - So sánh: áp volume=0.40 2 lần (hành vi bug cũ): -40.0dB — xác nhận
+    đúng bug đã tìm ra.
+- Đọc env var qua code thật: set `BGMUSIC_VOLUME=0.7` → đọc đúng 0.7; để
+  trống → mặc định 0.40; set `5` (ngoài khoảng) → tự clamp về 1.0.
+- Diff so với bản trước khi vào phiên: CHỈ 3 file code + `.env.example`
+  (thêm doc biến mới) bị đổi, không đụng gì khác ngoài scope.
+- 🔴 CHƯA deploy thử nghe thật trên Railway — cần bro set
+  `BGMUSIC_VOLUME` (hoặc để mặc định 0.40) rồi xác nhận nghe vừa tai,
+  không còn quá nhỏ như trước.
+
+---
+
 ## [0.5.3] — 2026-09-09 — Fix: nhạc nền Telegram nhảy bài sớm + tốc độ phát không ổn định
 
 ### Bug (report từ bro + verify bằng log Railway thật)

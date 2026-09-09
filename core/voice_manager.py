@@ -33,6 +33,7 @@ from typing import Callable, Optional
 from pytgcalls import PyTgCalls, filters as pytgcalls_filters
 from pytgcalls.types import MediaStream, GroupCallConfig
 
+import config
 from core.audio_convert import PYTGCALLS_RATE, PYTGCALLS_CHANNELS
 from logger import get_logger
 
@@ -157,16 +158,22 @@ class VoiceManager:
 
     async def play_file(self, channel_id: int, file_path: str,
                             join_as_channel: bool = True,
-                            volume: float = 0.40) -> None:
+                            volume: float = None) -> None:
             """Phát trực tiếp 1 file audio ĐÃ CÓ SẴN TRÊN ĐĨA (mp3/wav/...) —
             KHÁC với play_pcm(): file này vốn đã có header đúng chuẩn, ffmpeg
             tự nhận diện được, không cần tự ghi file .wav tạm như play_pcm().
             Dùng cho nhạc nền/quảng cáo — xem core/background_music.py. File
             này KHÔNG bị xoá sau khi phát xong (khác file tạm của play_pcm())
             vì đây là file nguồn cố định/cache, có thể dùng lại nhiều lần.
-            
-            volume: Hệ số âm lượng (0.40 = 40% âm lượng gốc).
+
+            volume: Hệ số âm lượng (0.40 = 40% âm lượng gốc). Mặc định lấy
+            từ config.BGMUSIC_VOLUME (biến env BGMUSIC_VOLUME trên Railway) —
+            ĐÂY LÀ NƠI DUY NHẤT áp giảm âm lượng nhạc nền, file cache/convert
+            KHÔNG bị bake volume vào (xem core/audio_convert.py), nên đổi
+            biến env này có hiệu lực ngay từ lần phát tiếp theo.
             """
+            if volume is None:
+                volume = config.BGMUSIC_VOLUME
             try:
                 # Thử truyền volume trực tiếp cho MediaStream (hỗ trợ bởi hầu hết các phiên bản pytgcalls)
                 stream = MediaStream(

@@ -2,6 +2,11 @@
 
 ## Rà soát 2026-09-09 (bro xác nhận từng mục)
 
+- [ ] 🔴 Deploy v0.5.4, xác nhận âm lượng nhạc nền nghe vừa tai (đã fix
+      bug giảm 2 lần, thực tế trước đây chỉ ~16% dù cấu hình 40% — xem
+      CHANGELOG [0.5.4]). Set `BGMUSIC_VOLUME` trên Railway nếu muốn khác
+      mặc định 0.40 (0.0–1.0), có hiệu lực ngay lần phát tiếp theo không
+      cần xoá cache.
 - [x] Đồng bộ lại docs (CHANGELOG/PROJECT_STATE/ROADMAP) cho khớp code
       thật — xem CHANGELOG [0.5.0]/[0.5.1].
 - [x] Fix tiếng bíp chuyển tiếp phát NGAY rồi mới chờ TTS (khoảng lặng dài

@@ -1,7 +1,17 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-09
-**Current version:** v0.5.3 — fix nhạc nền nguồn Telegram nhảy bài sớm +
+**Current version:** v0.5.4 — fix bug âm lượng nhạc nền bị giảm 2 lần
+(0.40×0.40=16% thay vì 40% thật) + thêm biến env `BGMUSIC_VOLUME` để chỉnh
+âm lượng từ Railway, không cần sửa code. Đồng thời đồng bộ lại doc cho 3
+việc bro tự sửa trong ngày chưa ghi log (phát nhạc nền tuần tự thay vì
+random, chỉnh hệ số 0.25→0.40, clear cache nhạc nền cũ trong `/tmp` mỗi
+lần khởi động — LƯU Ý: đây là cache đĩa local, KHÔNG phải Redis Cloud).
+Đã verify bug + fix bằng `ffmpeg -af volumedetect` thật (không đoán) —
+xem CHANGELOG [0.5.4]. 🔴 CHƯA deploy thử nghe thật, cần bro xác nhận sau
+khi lên bản này.
+
+Kế thừa v0.5.3 — fix nhạc nền nguồn Telegram nhảy bài sớm +
 tốc độ phát không ổn định (log Railway thật xác nhận lỗi chỉ ở nguồn
 Telegram, nguồn URL luôn ổn) — nguyên nhân nghi vấn: file Telegram thiếu/
 lệch metadata `duration`, bị pytgcalls hiểu nhầm live-stream. Fix: convert

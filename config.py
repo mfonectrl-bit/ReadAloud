@@ -32,6 +32,18 @@ def _env_bool(name: str, default: bool) -> bool:
     return default
 
 
+def _env_float(name: str, default: float, min_v: float = None, max_v: float = None) -> float:
+    try:
+        val = float(_env(name, str(default)))
+    except ValueError:
+        return default
+    if min_v is not None:
+        val = max(min_v, val)
+    if max_v is not None:
+        val = min(max_v, val)
+    return val
+
+
 # ── Telegram (Telethon userbot) ────────────────────────────────────────────
 # Bắt buộc: đăng ký ứng dụng tại https://my.telegram.org để lấy API_ID/API_HASH.
 # SESSION_STRING: tạo bằng tools/generate_session.py (kèm trong project này),
@@ -187,5 +199,14 @@ BGMUSIC_URLS = _load_bgmusic_urls()   # link URL nhạc/quảng cáo, phân tác
 # Username/id kênh Telegram Zosh tự up file nhạc lên — bot (userbot) quét
 # + tải về khi cần, không cần deploy lại mỗi khi muốn đổi nhạc.
 BGMUSIC_TELEGRAM_CHANNEL = _env("BGMUSIC_TELEGRAM_CHANNEL")
+
+# Âm lượng phát nhạc nền, tính theo % âm lượng GỐC của file (0.0–1.0).
+# Áp DUY NHẤT 1 LẦN lúc phát (core/voice_manager.py::play_file) — KHÔNG bake
+# vào lúc convert/cache file nữa (xem CHANGELOG bug "double volume": trước
+# đây bị áp 2 lần — 1 lần lúc convert_file_to_wav48k(), 1 lần lúc play_file()
+# — khiến âm lượng thực tế = 0.40*0.40 = 16% dù mọi log/comment đều ghi 40%).
+# Đổi giá trị này trên Railway (env var BGMUSIC_VOLUME) có hiệu lực ngay lần
+# phát tiếp theo, không cần xoá cache /tmp/bgmusic_cache.
+BGMUSIC_VOLUME = _env_float("BGMUSIC_VOLUME", 0.40, min_v=0.0, max_v=1.0)
 
 LOG_LEVEL = _env("LOG_LEVEL", "INFO")
