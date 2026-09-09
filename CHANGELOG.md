@@ -2,6 +2,54 @@
 
 ---
 
+## [0.5.5] — 2026-09-09 — Fix: khựng + dồn tiếng khi tin mới ngắt ngang nhạc nền
+
+### Bug (report từ bro: "khựng một cái, sau đó âm thanh dồn/cố chạy")
+Xảy ra MỌI LẦN có tin mới về giữa lúc đang phát nhạc nền (không phải ngẫu
+nhiên). Verify bằng log Railway thật bro gửi (không đoán):
+```
+09:48:26  +1 tin mới ... Tin mới về giữa lúc phát nhạc nền — ngắt nhạc, đọc tin ngay.
+09:48:42  Đang phát (97920 bytes PCM)      <- tiếng bíp chuyển tiếp (~0.51s)
+09:48:43  Hết bài — trigger callback ... on_stream_end bỏ qua (còn ignore=0)
+09:48:44  Đang phát (3506216 bytes PCM)    <- tin thật bắt đầu đọc
+```
+Lặp lại y hệt pattern ở mốc 09:52:34→09:52:41 trong cùng log.
+
+### Nguyên nhân
+`NewsEngine._interrupt_music_and_speak()` gọi `await self.voice.stop(...)`
+trước khi phát bíp — hàm `stop()` (`core/voice_manager.py`) gọi thẳng
+`self._app.leave_call(channel_id)`, tức RỜI HẲN voice chat, rồi phải JOIN
+LẠI 2 lần liên tiếp trong 1-2s (1 lần cho bíp, 1 lần cho tin) — khác hẳn
+luồng tin→tin bình thường (qua `on_stream_end`) vốn KHÔNG rời call, chỉ
+gọi `play()` đổi stream trực tiếp nên mượt. Rời+join lại call quá nhanh
+gây renegotiate kết nối media giữa chừng → khựng (lúc rời) + dồn/cố chạy
+(lúc join lại, client catch-up buffer).
+
+### Đã sửa (1 file: `core/news_engine.py`, đúng 1 hàm `_interrupt_music_and_speak`)
+- Bỏ hẳn dòng `await self.voice.stop(self.channel_id)`.
+- `_play_transition_chime()` (gọi `play_pcm()`) giờ tự đổi stream trực
+  tiếp trong cùng phiên đang join — không rời call ở bước chuyển
+  nhạc→tin nữa, giống hệt cơ chế mượt sẵn có của luồng tin→tin.
+- `voice.stop()` (leave_call) VẪN giữ nguyên cho `cmd_skip()`/`cmd_stop()`
+  — 2 lệnh người dùng chủ động, rời call 1 lần chấp nhận được, KHÔNG đụng
+  gì ở đó.
+- Bookkeeping `_ignore_stream_ends` giữ nguyên logic cũ (vẫn `+= 1`, chỉ
+  đổi comment) — verify từ log: chỉ có ĐÚNG 1 sự kiện `stream_end` xảy ra
+  trong toàn bộ chuỗi cũ (từ tiếng bíp kết thúc tự nhiên), việc rời/join
+  call không tự sinh thêm sự kiện `stream_end` nào, nên bỏ `stop()` không
+  ảnh hưởng gì tới cơ chế ignore-counter này.
+
+### Verify
+- `py_compile`: PASS.
+- Đối chiếu log Railway thật bro gửi để xác nhận đúng thời điểm/nguyên
+  nhân trước khi sửa (không đoán mò).
+- Diff: CHỈ `core/news_engine.py` bị đổi, đúng 1 hàm, không lan sang chỗ
+  khác (`voice.stop()` ở `cmd_skip`/`cmd_stop` không đụng).
+- 🔴 CHƯA verify lại bằng log/nghe thật sau khi deploy bản này — cần bro
+  xác nhận hết hẳn hiện tượng khựng/dồn tiếng khi tin mới ngắt nhạc.
+
+---
+
 ## [0.5.4] — 2026-09-09 — Fix: âm lượng nhạc nền bị giảm 2 lần + thêm biến env `BGMUSIC_VOLUME`
 
 ### Đồng bộ lại (retroactive) — bro tự sửa trước đó trong ngày, CHƯA ghi log

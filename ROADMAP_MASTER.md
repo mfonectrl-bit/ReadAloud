@@ -2,6 +2,10 @@
 
 ## Rà soát 2026-09-09 (bro xác nhận từng mục)
 
+- [ ] 🔴 Deploy v0.5.5, xác nhận hết hẳn hiện tượng khựng+dồn tiếng khi
+      tin mới về giữa lúc đang phát nhạc nền (đã fix bỏ `voice.stop()`/
+      leave+rejoin call — xem CHANGELOG [0.5.5], verify bằng log Railway
+      thật bro gửi trước khi sửa).
 - [ ] 🔴 Deploy v0.5.4, xác nhận âm lượng nhạc nền nghe vừa tai (đã fix
       bug giảm 2 lần, thực tế trước đây chỉ ~16% dù cấu hình 40% — xem
       CHANGELOG [0.5.4]). Set `BGMUSIC_VOLUME` trên Railway nếu muốn khác

@@ -361,10 +361,11 @@ class NewsEngine:
         """Tin mới về giữa lúc đang phát nhạc nền: KHÔNG dừng nhạc/bíp NGAY
         — pop tin + chạy TTS NGẦM trong lúc nhạc nền vẫn đang phát (tránh lộ
         khoảng lặng dài, khó đoán trước, sau tiếng bíp — yêu cầu bro
-        2026-09-09). Chỉ khi audio đã sẵn sàng để phát mới: dừng nhạc -> bíp
-        -> chờ đúng _CHIME_TO_READ_DELAY_S giây (cố định, ngắn) -> đọc ngay
-        — tạo cảm giác liền mạch/real-time thay vì im lặng dài không rõ khi
-        nào xong."""
+        2026-09-09). Chỉ khi audio đã sẵn sàng để phát mới: đổi stream sang
+        bíp (KHÔNG rời voice chat — xem CHANGELOG bug "khựng+dồn tiếng" do
+        rời/join call 2 lần liên tiếp) -> chờ đúng _CHIME_TO_READ_DELAY_S
+        giây (cố định, ngắn) -> đọc ngay — tạo cảm giác liền mạch/real-time
+        thay vì im lặng dài không rõ khi nào xong."""
         item = await self._pop_coalesced_from_queue()
         if not item:
             # Bị tin khác lấy mất / hàng đợi rỗng giữa chừng — quay lại
@@ -389,15 +390,24 @@ class NewsEngine:
 
         pcm_48k, chunks_rest, voice, accent, speed = prepared
 
-        # Audio đã sẵn sàng — giờ mới dừng nhạc + bíp + chờ cố định rồi đọc.
-        self._ignore_stream_ends += 1  # bỏ qua stream_end của việc stop nhạc + của chính tiếng chime
+        # Audio đã sẵn sàng — giờ mới bíp + chờ cố định rồi đọc.
+        #
+        # KHÔNG gọi voice.stop() (=leave_call) ở đây nữa (bug đã fix — xem
+        # CHANGELOG): rời voice chat rồi join lại 2 lần liên tiếp (1 lần
+        # cho chime, 1 lần cho tin) trong vòng 1-2s gây khựng+dồn tiếng,
+        # verify được qua log Railway thật (chime + tin play cách nhau
+        # đúng lúc âm thanh bị lỗi). _play_transition_chime() bên dưới tự
+        # gọi play_pcm() → pytgcalls ĐỔI STREAM TRỰC TIẾP trong cùng phiên
+        # đang join (y hệt cơ chế mượt của luồng tin→tin tự động qua
+        # on_stream_end, không hề rời call giữa 2 tin) — không cần rời
+        # call ở bước chuyển nhạc→tin nữa.
+        self._ignore_stream_ends += 1  # bỏ qua stream_end của chính tiếng chime
         self._playing_chime = True
         try:
-            await self.voice.stop(self.channel_id)
             await self._play_transition_chime()
             await asyncio.sleep(_CHIME_TO_READ_DELAY_S)
         except Exception as e:
-            log.warning(f"[{self.channel_id}] Chime/Stop nhạc lỗi (vẫn đọc tin): {e}")
+            log.warning(f"[{self.channel_id}] Chime lỗi (vẫn đọc tin): {e}")
         finally:
             self._playing_chime = False
 

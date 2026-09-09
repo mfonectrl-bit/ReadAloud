@@ -1,7 +1,17 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-09
-**Current version:** v0.5.4 — fix bug âm lượng nhạc nền bị giảm 2 lần
+**Current version:** v0.5.5 — fix khựng+dồn tiếng khi tin mới ngắt ngang
+nhạc nền: `_interrupt_music_and_speak()` từng gọi `voice.stop()`
+(=leave_call) rồi join lại 2 lần liên tiếp (bíp + tin) trong 1-2s — verify
+đúng bằng log Railway thật bro gửi (mốc bíp 97920 bytes → tin thật cách
+nhau đúng lúc âm thanh lỗi). Fix: bỏ `stop()`, đổi stream trực tiếp qua
+`play_pcm()` như luồng tin→tin vẫn làm, không rời call giữa chừng nữa.
+`voice.stop()` vẫn giữ nguyên cho lệnh `/skip`, `/stop` (chủ động của
+người dùng). Xem CHANGELOG [0.5.5]. 🔴 CHƯA verify lại bằng log/nghe thật
+sau deploy — cần bro xác nhận.
+
+Kế thừa v0.5.4 — fix bug âm lượng nhạc nền bị giảm 2 lần
 (0.40×0.40=16% thay vì 40% thật) + thêm biến env `BGMUSIC_VOLUME` để chỉnh
 âm lượng từ Railway, không cần sửa code. Đồng thời đồng bộ lại doc cho 3
 việc bro tự sửa trong ngày chưa ghi log (phát nhạc nền tuần tự thay vì
