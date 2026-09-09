@@ -2,6 +2,49 @@
 
 ---
 
+## [0.5.3] — 2026-09-09 — Fix: nhạc nền Telegram nhảy bài sớm + tốc độ phát không ổn định
+
+### Bug (report từ bro + verify bằng log Railway thật)
+Nhạc nền phát tuần tự (bản 0.5.2) bị: 1 bài chỉ phát 1 đoạn ngắn rồi tự
+nhảy sang bài kế, tiếng bị dồn/nén, tốc độ phát không ổn định (có đoạn
+chạy rất nhanh). Log Railway xác nhận rõ: lỗi CHỈ xảy ra với nguồn
+Telegram (`tg_*.mp3/.m4a`) — có lúc `voice_manager` bắn "Hết bài — trigger
+callback chuyển bài kế." 2 LẦN liền trong đúng 1 giây, có đoạn 4 bài
+Telegram bị đổi liên tiếp trong vòng 10 giây. Nguồn URL (`url_*.mp3`)
+trong CÙNG log phát hoàn toàn bình thường, đúng độ dài thật, không lỗi.
+
+### Nguyên nhân
+File Telegram trả về giữ nguyên định dạng gốc (mp3/m4a) do Telegram tự
+encode lại — nhiều khả năng thiếu/lệch metadata `duration` trong
+container. pytgcalls (`ffmpeg.py::check_stream()`) khi ffprobe không thấy
+field `duration` sẽ coi file là LIVE STREAM thay vì file có độ dài cố
+định → lớp native (ntgcalls) tính nhịp đọc/mốc kết thúc sai.
+
+### Đã code (1 file: `core/background_music.py`)
+- `_download_telegram_message()`: sau khi tải file gốc, CONVERT NGAY bằng
+  ffmpeg sang `.wav` chuẩn 48kHz/stereo (`PYTGCALLS_RATE/CHANNELS`) —
+  ffmpeg tự mux RIFF header với duration ĐÚNG 100% (đếm byte thật lúc ghi
+  xong), pytgcalls không còn hiểu nhầm live-stream nữa. Test thật bằng
+  ffmpeg + ffprobe xác nhận: file .wav sau convert luôn có `duration`
+  chính xác, `codec_name=pcm_s16le`, `sample_rate=48000`, `channels=2`.
+  File gốc bị xoá ngay sau khi convert xong (chỉ giữ đúng 1 bản .wav).
+  Nếu ffmpeg convert lỗi (hiếm) → fallback phát file gốc, không chặn hẳn
+  bài đó, chỉ log warning.
+- Dọn cache theo yêu cầu bro: KHÔNG cache dài hạn file `.wav` nguồn
+  Telegram như nguồn URL (vì .wav nặng hơn nhiều so với mp3/m4a gốc) —
+  `pick_random()` tự xoá file `.wav` của LƯỢT TRƯỚC (coi như đã phát
+  xong, dù hết tự nhiên hay bị tin mới ngắt giữa chừng) ngay khi được gọi
+  xin bài kế tiếp. Đánh đổi: mỗi lần bài đó quay lại vòng round-robin
+  phải tải + convert lại từ đầu — chấp nhận được vì nhạc nền phát ngầm,
+  không cần tức thời. Nguồn URL (`self._url_tracks`) KHÔNG bị đụng gì,
+  vẫn cache vĩnh viễn dùng lại mãi như cũ.
+- Đã test thật: convert file mp3 mẫu → .wav (verify bằng ffprobe), luồng
+  download→convert→dọn cache lượt trước (mock Telethon client, xác nhận
+  cache dir luôn chỉ còn đúng 1 file tại mọi thời điểm), nguồn URL không
+  bị đụng, và trường hợp file hỏng convert lỗi → fallback đúng.
+
+---
+
 ## [0.5.1] — 2026-09-09 — Fix: tiếng bíp xong vẫn im lặng lâu mới đọc (không "real-time")
 
 ### Bug (report từ bro, verify được qua code)

@@ -1,7 +1,21 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-09
-**Current version:** v0.5.1 — fix tiếng bíp chuyển tiếp nhạc nền→tin phát
+**Current version:** v0.5.3 — fix nhạc nền nguồn Telegram nhảy bài sớm +
+tốc độ phát không ổn định (log Railway thật xác nhận lỗi chỉ ở nguồn
+Telegram, nguồn URL luôn ổn) — nguyên nhân nghi vấn: file Telegram thiếu/
+lệch metadata `duration`, bị pytgcalls hiểu nhầm live-stream. Fix: convert
+file Telegram sang `.wav` chuẩn 48kHz/stereo bằng ffmpeg ngay lúc tải (đã
+verify convert + duration đúng bằng ffprobe thật trong sandbox); đồng thời
+dọn cache Telegram sau mỗi lượt phát (theo yêu cầu bro, tránh phình dung
+lượng /tmp vì .wav nặng hơn mp3/m4a gốc) — nguồn URL không đổi gì, vẫn
+cache vĩnh viễn như cũ. ⚠️ Đã verify kỹ bằng ffmpeg thật + mock Telethon
+client trong sandbox (convert đúng, cache dọn đúng, fallback khi convert
+lỗi đúng) — **CHƯA deploy thử nghe thật trên Railway**, cần bro xác nhận
+hết hẳn hiện tượng nhảy bài/tốc độ không ổn định sau khi lên bản này. Xem
+CHANGELOG [0.5.3].
+
+Kế thừa v0.5.1: fix tiếng bíp chuyển tiếp nhạc nền→tin phát
 NGAY rồi mới chờ TTS (khoảng lặng dài, không đoán trước được) → giờ TTS
 chạy ngầm TRƯỚC, bíp chỉ phát khi audio đã sẵn sàng, bíp xong chờ đúng 5s
 cố định rồi đọc — CHƯA deploy thử nghe thật, cần bro xác nhận cảm giác
@@ -117,6 +131,11 @@ retest lại phần này sau pivot vì không đụng tới các file này:**
 - `py_compile` toàn bộ file Python sau pivot: PASS.
 
 **CHƯA test được (cần Telegram/Gemini credentials thật):**
+- `background_music.py` (v0.5.3) — convert file Telegram sang `.wav` +
+  dọn cache sau mỗi lượt: đã verify ffmpeg convert + luồng cleanup bằng
+  mock Telethon client trong sandbox (PASS), nhưng CHƯA verify với file
+  Telegram THẬT + nghe thật trên Railway xem hết hẳn nhảy bài/tốc độ
+  không ổn định chưa.
 - `voice_manager.py` — lời gọi PyTgCalls thật (join voice chat, phát audio,
   `on_stream_end` callback). Rủi ro kỹ thuật lớn nhất còn lại — API
   pytgcalls đổi khá nhanh giữa các version, đã cô lập toàn bộ lời gọi

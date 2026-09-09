@@ -24,6 +24,11 @@
       ở v0.5.0 để không bỏ tin khi dồn nhiều, coi như đủ).
 - [ ] 🟡 Test đa kênh song song thật (≥2 kênh khác nhau /attach cùng lúc)
       — bro xác nhận CHƯA có điều kiện test, để đó chờ khi nào có.
+- [ ] 🔴 Deploy v0.5.3, xác nhận nhạc nền nguồn Telegram hết hẳn hiện
+      tượng nhảy bài sớm/tốc độ không ổn định (đã fix convert sang .wav
+      + dọn cache mỗi lượt — xem CHANGELOG [0.5.3]). Đã verify convert +
+      cleanup bằng ffmpeg/mock client thật trong sandbox, CHƯA verify với
+      Telegram/Railway thật.
 
 ## Phase 1 — MVP, 1 account, N kênh của Zosh (code xong ở v0.1.0, CHƯA deploy)
 
