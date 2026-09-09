@@ -2,6 +2,63 @@
 
 ---
 
+## [0.5.6] — 2026-09-09 — Fix: `BGMUSIC_VOLUME` chỉnh trên Railway không có tác dụng
+
+### Bug (report từ bro: chỉnh `BGMUSIC_VOLUME=0.3` mà tiếng nhạc nền vẫn to y như cũ)
+Có bro trao đổi trước với 1 phiên Claude khác (không phải phiên này) —
+phiên đó claim đã đọc source thật `py-tgcalls==3.0.0rc3` và kết luận
+`ffmpeg_parameters="-filter:a volume=..."` truyền cho `MediaStream` bị
+dựng sai vị trí trong câu lệnh ffmpeg nội bộ của pytgcalls nên filter
+`volume=` chưa từng thực sự có tác dụng.
+
+**Claim đó KHÔNG được verify lại trong phiên này** — sandbox không có
+network, không cài được `py-tgcalls==3.0.0rc3` để tự đọc source thật,
+search web cũng không tìm thấy `ffmpeg_parameters` xuất hiện trong bất kỳ
+doc/example chính thức nào của pytgcalls. Vì vậy fix dưới đây **cố tình
+không phụ thuộc đúng/sai của claim đó** — bỏ hẳn cách nhờ pytgcalls tự áp
+volume, chuyển sang tự làm bằng ffmpeg do mình kiểm soát hoàn toàn.
+
+### Nguyên nhân (ở phần verify được, trong code của bro)
+- KHÔNG phải do biến env `BGMUSIC_VOLUME` không được đọc — đã verify
+  `config.py` → `voice_manager.play_file()` đọc đúng `config.BGMUSIC_VOLUME`,
+  không bị override/shadow bởi chỗ nào khác trong `news_engine.py`.
+- Nghi vấn nằm ở `voice_manager.py::play_file()`: volume được truyền qua
+  `MediaStream(file_path, ffmpeg_parameters=f"-filter:a volume={volume}")`
+  — cơ chế "nhờ" pytgcalls tự dựng lệnh ffmpeg nội bộ có áp filter này hay
+  không là 1 hộp đen, không kiểm chứng được nếu không đọc source thật.
+
+### Đã sửa (1 file: `core/voice_manager.py`)
+- Bỏ hẳn `ffmpeg_parameters=f"-filter:a volume={volume}"` khi tạo
+  `MediaStream`.
+- Thêm hàm `_get_volume_adjusted_file()`: TỰ chạy ffmpeg subprocess (dùng
+  lại đúng `convert_file_to_wav48k()` sẵn có ở `core/audio_convert.py`,
+  hàm này ĐÃ verify chạy đúng ở v0.5.4) để bake `volume=` thẳng vào 1 file
+  `.wav` cache riêng (`/tmp/bgmusic_cache/vol_<hash>.wav`), rồi phát file
+  đã áp volume đó bằng `MediaStream(play_path)` — không còn phụ thuộc
+  pytgcalls xử lý đúng tham số volume hay không.
+- Cache theo (đường dẫn file gốc + giá trị volume): bài nhạc nào đã áp
+  volume rồi thì các lượt phát lặp lại (round-robin) sau dùng thẳng cache,
+  không chạy lại ffmpeg. Cache nằm trong `/tmp/bgmusic_cache` — thư mục
+  này đã được `BackgroundMusicLibrary.clear_cache()` dọn sạch mỗi lần
+  khởi động, nên đổi `BGMUSIC_VOLUME` trên Railway có hiệu lực từ lần
+  **khởi động/deploy** tiếp theo (không cần đợi hết bài đang cache).
+- `volume=1.0` (không giảm âm lượng): trả nguyên file gốc, không tốn
+  ffmpeg vô ích.
+- Nếu ffmpeg lỗi khi áp volume: fallback phát file gốc (100% âm lượng),
+  ghi log warning, KHÔNG chặn luồng phát nhạc nền.
+
+### Verify đã làm (ffmpeg thật trong sandbox, không đoán)
+- Tạo file test 1000Hz 2s, đo `ffmpeg -af volumedetect`: gốc mean -24.1dB.
+- Chạy qua đúng `convert_file_to_wav48k(..., volume=0.3)`: kết quả
+  mean -34.5dB → giảm đúng 10.4dB, khớp chính xác công thức
+  `20*log10(0.3) ≈ -10.46dB`.
+- Verify cache hoạt động đúng: gọi lần 2 cùng (file, volume) → cache hit,
+  không chạy lại ffmpeg. `volume=1.0` → trả đúng nguyên file gốc.
+- `python3 -m py_compile core/voice_manager.py` — OK.
+- 🔴 CHƯA deploy thử nghe thật trên Railway — cần bro xác nhận
+  `BGMUSIC_VOLUME=0.3` (hoặc giá trị khác) nghe đúng nhỏ hơn sau khi lên
+  bản này.
+
 ## [0.5.5] — 2026-09-09 — Fix: khựng + dồn tiếng khi tin mới ngắt ngang nhạc nền
 
 ### Bug (report từ bro: "khựng một cái, sau đó âm thanh dồn/cố chạy")

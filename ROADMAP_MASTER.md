@@ -2,6 +2,13 @@
 
 ## Rà soát 2026-09-09 (bro xác nhận từng mục)
 
+- [ ] 🔴 Deploy v0.5.6, xác nhận `BGMUSIC_VOLUME` chỉnh trên Railway
+      (ví dụ 0.3) có hiệu lực thật — trước đó tiếng nhạc nền không nhỏ
+      lại dù đổi env (nghi vấn `ffmpeg_parameters` của pytgcalls không có
+      tác dụng, KHÔNG verify được claim này do sandbox không network —
+      xem CHANGELOG [0.5.6]). Fix mới TỰ chạy ffmpeg bake volume, không
+      phụ thuộc pytgcalls nữa. **Lưu ý khi test:** hiệu lực từ lần khởi
+      động/deploy tiếp theo, không phải sửa xong nghe ngay giữa chừng.
 - [ ] 🔴 Deploy v0.5.5, xác nhận hết hẳn hiện tượng khựng+dồn tiếng khi
       tin mới về giữa lúc đang phát nhạc nền (đã fix bỏ `voice.stop()`/
       leave+rejoin call — xem CHANGELOG [0.5.5], verify bằng log Railway

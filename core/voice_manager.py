@@ -25,6 +25,7 @@ pytgcalls, và để tận dụng cơ chế on_stream_end có sẵn của thư v
 việc tự động chuyển bài (mode sequential).
 """
 import asyncio
+import hashlib
 import os
 import tempfile
 import wave
@@ -34,10 +35,17 @@ from pytgcalls import PyTgCalls, filters as pytgcalls_filters
 from pytgcalls.types import MediaStream, GroupCallConfig
 
 import config
-from core.audio_convert import PYTGCALLS_RATE, PYTGCALLS_CHANNELS
+from core.audio_convert import PYTGCALLS_RATE, PYTGCALLS_CHANNELS, convert_file_to_wav48k
 from logger import get_logger
 
 log = get_logger("voice_manager")
+
+# Cache file nhạc nền ĐÃ áp volume — dùng chung thư mục cache với
+# core/background_music.py ("/tmp/bgmusic_cache") vì thư mục này đã được
+# BackgroundMusicLibrary.clear_cache() dọn sạch mỗi lần khởi động (xem
+# background_music.py), nên cache volume ở đây cũng tự "làm mới" mỗi lần
+# deploy/redeploy — đúng lúc biến env BGMUSIC_VOLUME (nếu đổi) có hiệu lực.
+_BGMUSIC_VOLUME_CACHE_DIR = "/tmp/bgmusic_cache"
 
 # Callback signature: async def on_stream_end(channel_id: int) -> None
 StreamEndCallback = Callable[[int], "asyncio.Future"]
@@ -156,6 +164,35 @@ class VoiceManager:
                 f"hoặc account có quyền tự bật voice chat không."
             ) from e
 
+    async def _get_volume_adjusted_file(self, file_path: str, volume: float) -> str:
+        """[v0.5.6] Trả về đường dẫn file ĐÃ áp volume bằng ffmpeg subprocess
+        thật (không phụ thuộc pytgcalls xử lý ffmpeg_parameters đúng hay
+        không — xem docstring play_file()). Cache theo (đường dẫn gốc +
+        volume) để không phải chạy lại ffmpeg mỗi lần phát cùng 1 bài với
+        cùng 1 mức volume — chỉ tốn 1 lần ffmpeg cho lần phát đầu của mỗi
+        bài, các lần lặp lại (round-robin quay vòng) dùng thẳng file cache.
+
+        volume=1.0 (không giảm âm lượng): trả nguyên file gốc, không cần
+        chạy ffmpeg tốn thời gian vô ích.
+        """
+        if volume is None or volume == 1.0:
+            return file_path
+        try:
+            os.makedirs(_BGMUSIC_VOLUME_CACHE_DIR, exist_ok=True)
+            key = hashlib.sha1(f"{file_path}|{volume}".encode()).hexdigest()[:16]
+            out_path = os.path.join(_BGMUSIC_VOLUME_CACHE_DIR, f"vol_{key}.wav")
+            if os.path.exists(out_path):
+                return out_path
+            ok = await convert_file_to_wav48k(file_path, out_path, volume=volume)
+            if ok and os.path.exists(out_path):
+                return out_path
+            log.warning(f"Áp volume={volume} cho '{file_path}' thất bại — "
+                        f"phát tạm bằng âm lượng gốc (100%) để không chặn luồng phát.")
+            return file_path
+        except Exception as e:
+            log.warning(f"Lỗi áp volume cho '{file_path}': {e} — phát tạm bằng âm lượng gốc.")
+            return file_path
+
     async def play_file(self, channel_id: int, file_path: str,
                             join_as_channel: bool = True,
                             volume: float = None) -> None:
@@ -168,21 +205,26 @@ class VoiceManager:
 
             volume: Hệ số âm lượng (0.40 = 40% âm lượng gốc). Mặc định lấy
             từ config.BGMUSIC_VOLUME (biến env BGMUSIC_VOLUME trên Railway) —
-            ĐÂY LÀ NƠI DUY NHẤT áp giảm âm lượng nhạc nền, file cache/convert
-            KHÔNG bị bake volume vào (xem core/audio_convert.py), nên đổi
-            biến env này có hiệu lực ngay từ lần phát tiếp theo.
+            đổi biến env này có hiệu lực từ lần khởi động (deploy/restart)
+            tiếp theo (cache volume-adjusted bị dọn sạch mỗi lần start, xem
+            _BGMUSIC_VOLUME_CACHE_DIR).
+
+            [v0.5.6] ĐÃ BỎ cách truyền `ffmpeg_parameters="-filter:a volume=..."`
+            thẳng cho MediaStream — không verify được (không có network trong
+            sandbox lúc sửa) là pytgcalls 3.0.0rc3 có thực sự áp dụng tham số
+            này hay không, và đây khớp với hiện tượng bro báo: đổi
+            BGMUSIC_VOLUME nhưng tiếng vẫn to y như cũ. Giờ TỰ chạy ffmpeg
+            subprocess áp volume trực tiếp ra 1 file cache riêng (dùng lại
+            đúng hàm convert_file_to_wav48k() ở core/audio_convert.py — hàm
+            này ĐÃ verify chạy đúng, xem CHANGELOG [0.5.4]), rồi phát file đã
+            áp volume đó — không phụ thuộc thư viện pytgcalls xử lý đúng hay
+            không nữa.
             """
             if volume is None:
                 volume = config.BGMUSIC_VOLUME
-            try:
-                # Thử truyền volume trực tiếp cho MediaStream (hỗ trợ bởi hầu hết các phiên bản pytgcalls)
-                stream = MediaStream(
-                    file_path,
-                    ffmpeg_parameters=f"-filter:a volume={volume}"
-                )
-            except TypeError:
-                # Fallback nếu phiên bản MediaStream hiện tại không nhận ffmpeg_parameters
-                stream = MediaStream(file_path)
+
+            play_path = await self._get_volume_adjusted_file(file_path, volume)
+            stream = MediaStream(play_path)
 
             try:
                 # py-tgcalls 3.0.x: join_as PHẢI là InputPeer thật, không phải

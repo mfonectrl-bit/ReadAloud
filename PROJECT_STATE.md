@@ -1,7 +1,22 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-09
-**Current version:** v0.5.5 — fix khựng+dồn tiếng khi tin mới ngắt ngang
+**Current version:** v0.5.6 — fix `BGMUSIC_VOLUME` chỉnh trên Railway
+không có tác dụng (tiếng nhạc nền vẫn to y như cũ dù đổi env). Nghi vấn:
+`voice_manager.play_file()` từng nhờ pytgcalls tự áp volume qua
+`MediaStream(..., ffmpeg_parameters="-filter:a volume=...")` — cơ chế này
+là hộp đen, KHÔNG verify được trong phiên sửa (sandbox không có network,
+không đọc được source thật `py-tgcalls==3.0.0rc3`). Fix: bỏ hẳn phụ thuộc
+đó, TỰ chạy ffmpeg subprocess bake volume ra file cache riêng rồi phát
+file đó (dùng lại `convert_file_to_wav48k()` đã verify đúng từ v0.5.4).
+Đã verify bằng `ffmpeg -af volumedetect` thật trong sandbox (giảm đúng
+10.4dB ở volume=0.3, khớp công thức `20*log10(0.3)`) + verify cache
+hit/miss + `volume=1.0` passthrough. Xem CHANGELOG [0.5.6]. 🔴 CHƯA deploy
+thử nghe thật trên Railway — cần bro xác nhận `BGMUSIC_VOLUME` chỉnh có
+hiệu lực sau khi lên bản này (lưu ý: hiệu lực từ lần **khởi động/deploy**
+tiếp theo, không phải giữa chừng khi app đang chạy).
+
+Kế thừa v0.5.5 — fix khựng+dồn tiếng khi tin mới ngắt ngang
 nhạc nền: `_interrupt_music_and_speak()` từng gọi `voice.stop()`
 (=leave_call) rồi join lại 2 lần liên tiếp (bíp + tin) trong 1-2s — verify
 đúng bằng log Railway thật bro gửi (mốc bíp 97920 bytes → tin thật cách
