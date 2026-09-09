@@ -157,7 +157,7 @@ class VoiceManager:
 
     async def play_file(self, channel_id: int, file_path: str,
                             join_as_channel: bool = True,
-                            volume: float = 0.25) -> None:
+                            volume: float = 0.40) -> None:
             """Phát trực tiếp 1 file audio ĐÃ CÓ SẴN TRÊN ĐĨA (mp3/wav/...) —
             KHÁC với play_pcm(): file này vốn đã có header đúng chuẩn, ffmpeg
             tự nhận diện được, không cần tự ghi file .wav tạm như play_pcm().
@@ -165,7 +165,7 @@ class VoiceManager:
             này KHÔNG bị xoá sau khi phát xong (khác file tạm của play_pcm())
             vì đây là file nguồn cố định/cache, có thể dùng lại nhiều lần.
             
-            volume: Hệ số âm lượng (0.25 = 25% âm lượng gốc).
+            volume: Hệ số âm lượng (0.40 = 40% âm lượng gốc).
             """
             try:
                 # Thử truyền volume trực tiếp cho MediaStream (hỗ trợ bởi hầu hết các phiên bản pytgcalls)
