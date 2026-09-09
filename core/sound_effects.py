@@ -53,16 +53,19 @@ def _to_stereo_pcm(mono: list, channels: int) -> bytes:
 def generate_news_stinger_pcm(sample_rate: int = PYTGCALLS_RATE,
                                channels: int = PYTGCALLS_CHANNELS) -> bytes:
     """PCM s16le ~0.5s — 3 nốt bíp rõ ràng (C5 -> E5 -> G5) ngắt quãng chuẩn,
-    không bị cụt và không tạo tiếng bíp thừa.
+    mượt mà, không còn tiếng bíp nhỏ đệm đầu hay bị giật âm thanh.
     """
-    n1 = _tone_samples(523.25, 0.09, sample_rate, amplitude=0.45)  # Nốt C5
+    # Bổ sung khoảng lặng cực ngắn (0.02s) đệm đầu để tránh pop/click codec khi khởi tạo stream
+    head = _silence(0.02, sample_rate)
+    
+    n1 = _tone_samples(523.25, 0.09, sample_rate, amplitude=0.42, fade_s=0.015)  # Nốt C5
     gap1 = _silence(0.04, sample_rate)
-    n2 = _tone_samples(659.25, 0.09, sample_rate, amplitude=0.48)  # Nốt E5
+    n2 = _tone_samples(659.25, 0.09, sample_rate, amplitude=0.45, fade_s=0.015)  # Nốt E5
     gap2 = _silence(0.04, sample_rate)
-    n3 = _tone_samples(783.99, 0.18, sample_rate, amplitude=0.52)  # Nốt G5
+    n3 = _tone_samples(783.99, 0.18, sample_rate, amplitude=0.50, fade_s=0.020)  # Nốt G5
     tail = _silence(0.05, sample_rate)
 
-    mono = n1 + gap1 + n2 + gap2 + n3 + tail
+    mono = head + n1 + gap1 + n2 + gap2 + n3 + tail
     return _to_stereo_pcm(mono, channels)
 
 
