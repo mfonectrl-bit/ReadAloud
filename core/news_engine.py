@@ -36,6 +36,14 @@ _GM_TAG_RE = re.compile(r"\bGM\d+(?:\.\d+)*\s*:\s*", re.IGNORECASE)
 _URL_RE = re.compile(r"https?://\S+|www\.\S+|t\.me/\S+", re.IGNORECASE)
 _MULTI_LINK_PHRASE = re.compile(r"(?:Xem link ở bản tin[\s.,;:]*){2,}", re.IGNORECASE)
 
+# Khoảng chờ CỐ ĐỊNH sau khi tiếng bíp chuyển tiếp (nhạc nền -> tin) phát
+# xong, trước khi bắt đầu đọc. Yêu cầu bro 2026-09-09: trước đây bíp phát
+# NGAY khi có tin mới, rồi mới chạy TTS phía sau — khoảng lặng sau bíp dài
+# ngắn tùy TTS, người nghe cảm thấy không liền mạch/real-time. Giờ TTS chạy
+# NGẦM trước (xem _prepare_item_audio), bíp chỉ phát khi audio đã sẵn sàng,
+# rồi chờ đúng khoảng CỐ ĐỊNH này (ngắn, đoán trước được) mới đọc.
+_CHIME_TO_READ_DELAY_S = 5.0
+
 
 def clean_for_speech(text: str) -> str:
     """Làm sạch text trước TTS: bỏ mã GM*, thay link bằng câu ngắn."""
@@ -285,61 +293,115 @@ class NewsEngine:
                 raise TTSError(f"TTS timeout/fail REST+Live: {e2}") from e2
         return await pcm_to_pytgcalls(raw_pcm, speed=speed)
 
-    # ── Phát 1 tin cụ thể (dùng chung cho cả 2 mode) ────────────────────
-    async def _speak_item(self, item: dict) -> None:
-        self._playing_music = False
-        self._cancel_chunk_prefetch()
+    # ── Chuẩn bị (TTS đoạn đầu + convert) 1 tin, KHÔNG phát ─────────────
+    async def _prepare_item_audio(self, item: dict) -> Optional[tuple]:
+        """Dùng chung cho _speak_item() lẫn 2 chỗ chuyển tiếp có chime
+        (_interrupt_music_and_speak() / _on_stream_end_locked() nhánh
+        was_music) — xem _CHIME_TO_READ_DELAY_S: TTS phải chạy NGẦM xong
+        trước khi bíp, nên tách bước "chuẩn bị audio" ra khỏi bước "phát".
+
+        Set now_playing + refresh panel ngay khi bắt đầu xử lý (tin đã được
+        pop ra khỏi hàng đợi, coi như đang xử lý), TRƯỚC khi TTS chạy xong —
+        giữ đúng hành vi cũ của _speak_item().
+
+        Trả None nếu tin rỗng (không phải lỗi, không cần retry). RAISE lại
+        TTSError/VoiceManagerError/AudioConvertError/OSError nếu TTS thật sự
+        lỗi (đã tự notify/log/dọn state) — để caller tự quyết định retry tin
+        khác, giữ đúng hành vi cũ."""
         text = clean_for_speech(build_reading_text(item.get("text", "")))
         if not text:
             log.warning(f"[{self.channel_id}] Tin rỗng, bỏ qua: {item.get('guid')}")
-            await self.state.set_now_playing(None) # Đảm bảo xóa now_playing
-            return
-            
+            await self.state.set_now_playing(None)
+            return None
+
         await self.state.set_now_playing(item)
         await self._refresh_panel(self.channel_id)
-        
+
         voice_cfg = await self.state.get_voice_config()
         voice, accent = self._pick_voice_accent(voice_cfg)
         speed = voice_cfg.get("speed", 1.0)
         chunks = chunk_text(text, TTS_MAX_CHARS_PER_CALL)
         if not chunks:
             await self.state.set_now_playing(None)
-            return
-            
-        self._chunk_queue = chunks[1:]
-        self._chunk_voice, self._chunk_accent, self._chunk_speed = voice, accent, speed
+            return None
+
         try:
             pcm_48k = await self._synth_and_convert(chunks[0], voice, accent, speed)
         except (TTSError, VoiceManagerError, AudioConvertError, OSError) as e:
             preview = item.get("text", "")[:60]
             log.error(f"[{self.channel_id}] Lỗi phát tin '{preview}': {e}")
             await self._notify(f"⚠️ Lỗi khi đọc tin \"{preview}\": {e}")
-            await self.state.set_now_playing(None) # Clear state khi lỗi
-            self._chunk_queue = None
+            await self.state.set_now_playing(None)
             raise
-            
+
+        return pcm_48k, chunks[1:], voice, accent, speed
+
+    # ── Phát 1 tin cụ thể (dùng chung cho cả 2 mode) ────────────────────
+    async def _speak_item(self, item: dict) -> None:
+        self._playing_music = False
+        self._cancel_chunk_prefetch()
+        prepared = await self._prepare_item_audio(item)
+        if not prepared:
+            self._chunk_queue = None
+            return
+        pcm_48k, chunks_rest, voice, accent, speed = prepared
+        self._chunk_queue = chunks_rest
+        self._chunk_voice, self._chunk_accent, self._chunk_speed = voice, accent, speed
         self._kick_off_prefetch()
         await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
 
     async def _interrupt_music_and_speak(self) -> None:
-        """Ngắt nhạc nền -> Chime tiếng bíp -> Phát tin tuần tự chuẩn xác."""
-        # Chỉ ignore 1 stream_end duy nhất từ việc stop nhạc nền
-        self._ignore_stream_ends += 1
+        """Tin mới về giữa lúc đang phát nhạc nền: KHÔNG dừng nhạc/bíp NGAY
+        — pop tin + chạy TTS NGẦM trong lúc nhạc nền vẫn đang phát (tránh lộ
+        khoảng lặng dài, khó đoán trước, sau tiếng bíp — yêu cầu bro
+        2026-09-09). Chỉ khi audio đã sẵn sàng để phát mới: dừng nhạc -> bíp
+        -> chờ đúng _CHIME_TO_READ_DELAY_S giây (cố định, ngắn) -> đọc ngay
+        — tạo cảm giác liền mạch/real-time thay vì im lặng dài không rõ khi
+        nào xong."""
+        item = await self._pop_coalesced_from_queue()
+        if not item:
+            # Bị tin khác lấy mất / hàng đợi rỗng giữa chừng — quay lại
+            # luồng bình thường (tự lo nhạc nền/join_silent nếu cần).
+            await self.play_next_sequential()
+            return
+
+        try:
+            prepared = await self._prepare_item_audio(item)
+        except (TTSError, VoiceManagerError, AudioConvertError, OSError) as e:
+            log.error(f"[{self.channel_id}] Lỗi chuẩn bị tin khi đang phát nhạc: {e}")
+            prepared = None
+
+        if not prepared:
+            # Tin rỗng/lỗi TTS — bỏ qua tin này, thử tin kế (không chime,
+            # không để nhạc đứng im chờ).
+            try:
+                await self.play_next_sequential()
+            except Exception as e:
+                log.error(f"[{self.channel_id}] Lỗi đọc tin kế sau khi tin trước lỗi: {e}")
+            return
+
+        pcm_48k, chunks_rest, voice, accent, speed = prepared
+
+        # Audio đã sẵn sàng — giờ mới dừng nhạc + bíp + chờ cố định rồi đọc.
+        self._ignore_stream_ends += 1  # bỏ qua stream_end của việc stop nhạc + của chính tiếng chime
         self._playing_chime = True
         try:
             await self.voice.stop(self.channel_id)
-            # Phát tiếng chime báo hiệu
             await self._play_transition_chime()
+            await asyncio.sleep(_CHIME_TO_READ_DELAY_S)
         except Exception as e:
             log.warning(f"[{self.channel_id}] Chime/Stop nhạc lỗi (vẫn đọc tin): {e}")
         finally:
             self._playing_chime = False
 
-        # Sau khi chime xong hoàn toàn mới tiến hành đọc tin kế tiếp
+        self._chunk_queue = chunks_rest
+        self._chunk_voice, self._chunk_accent, self._chunk_speed = voice, accent, speed
+        self._kick_off_prefetch()
         try:
-            await self.play_next_sequential()
+            await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
         except Exception as e:
             log.error(f"[{self.channel_id}] Lỗi đọc tin sau ngắt nhạc: {e}")
+            await self.state.set_now_playing(None)
 
     async def _play_transition_chime(self) -> None:
         """Phát tiếng "ping-pong" ngắn (~0.35s) báo hiệu đang chuyển từ
@@ -592,23 +654,41 @@ class NewsEngine:
         self._advancing = True
         try:
             if was_music:
-                qlen = await self.state.queue_len()
-                if qlen > 0 or self._next_item is not None:
-                    self._ignore_stream_ends += 1  # chỉ chime (nhạc đã hết tự nhiên)
-                    self._playing_chime = True
+                # Nhạc đã hết tự nhiên (không có gì đang phát) — pop tin +
+                # chạy TTS NGẦM TRƯỚC, chỉ bíp khi audio đã sẵn sàng, rồi
+                # chờ đúng _CHIME_TO_READ_DELAY_S (cố định, ngắn) mới đọc —
+                # cùng nguyên tắc với _interrupt_music_and_speak() (yêu cầu
+                # bro 2026-09-09, tránh im lặng dài khó đoán sau tiếng bíp).
+                item = await self._pop_coalesced_from_queue()
+                if item:
                     try:
-                        speak_task = asyncio.create_task(self.play_next_sequential())
+                        prepared = await self._prepare_item_audio(item)
+                    except (TTSError, VoiceManagerError, AudioConvertError, OSError) as e:
+                        log.error(f"[{self.channel_id}] Lỗi chuẩn bị tin sau khi nhạc nền hết: {e}")
+                        prepared = None
+                    if prepared:
+                        pcm_48k, chunks_rest, voice, accent, speed = prepared
+                        self._ignore_stream_ends += 1  # chỉ chime (nhạc đã hết tự nhiên)
+                        self._playing_chime = True
                         try:
                             await self._play_transition_chime()
+                            await asyncio.sleep(_CHIME_TO_READ_DELAY_S)
                         except Exception as e:
                             log.warning(f"[{self.channel_id}] Chime lỗi: {e}")
                         finally:
                             self._playing_chime = False
-                        ok = await speak_task
-                        if not ok and (await self.state.queue_len() > 0 or self._next_item is not None):
+                        self._chunk_queue = chunks_rest
+                        self._chunk_voice, self._chunk_accent, self._chunk_speed = voice, accent, speed
+                        self._kick_off_prefetch()
+                        try:
+                            await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
+                        except Exception as e:
+                            log.error(f"[{self.channel_id}] Lỗi play tin sau chime: {e}")
+                            await self.state.set_now_playing(None)
+                    else:
+                        # Tin rỗng/lỗi TTS — thử tin kế nếu còn (không chime lại).
+                        if await self.state.queue_len() > 0 or self._next_item is not None:
                             await self.play_next_sequential()
-                    finally:
-                        self._playing_chime = False
                 else:
                     await self._play_background_music()
             else:

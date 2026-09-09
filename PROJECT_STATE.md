@@ -1,11 +1,39 @@
 # PROJECT STATE — News Voice Bot
 
-**Last updated:** 2026-09-08
-**Current version:** v0.4.0 (tính năng mới: menu chọn giọng đọc/accent/
+**Last updated:** 2026-09-09
+**Current version:** v0.5.1 — fix tiếng bíp chuyển tiếp nhạc nền→tin phát
+NGAY rồi mới chờ TTS (khoảng lặng dài, không đoán trước được) → giờ TTS
+chạy ngầm TRƯỚC, bíp chỉ phát khi audio đã sẵn sàng, bíp xong chờ đúng 5s
+cố định rồi đọc — CHƯA deploy thử nghe thật, cần bro xác nhận cảm giác
+"liền mạch" + tinh chỉnh lại mốc 5s nếu cần. Xem CHANGELOG [0.5.1].
+
+⚠️ **Ghi chú quan trọng về quy trình:** giữa v0.4.0 và bản zip bro gửi
+09/09 có 15 commit KHÔNG được ghi vào docs (Live API TTS, nhạc nền, fix
+InputPeer, graceful shutdown...) — đã phát hiện qua diff + `git log` lúc
+bắt đầu phiên này, và đã đồng bộ lại đầy đủ ở CHANGELOG [0.5.0] (retroactive,
+không phải code mới). Từ nay **mỗi lần bro gửi zip mới, AI sẽ luôn diff +
+soát `git log` trước khi bắt đầu việc** để không lặp lại tình trạng lệch
+docs — nhưng bro cũng nên hạn chế để nhiều AI khác (Grok...) sửa trực tiếp
+mà không thông qua phiên làm việc này, tránh nhầm lẫn nguồn gốc thay đổi
+(xem case `nixpacks.toml` ở CHANGELOG [0.5.0]).
+
+Kế thừa v0.5.0 (retroactive, xem CHANGELOG để đủ chi tiết): TTS có thêm
+nhánh Gemini Live API (`gemini-3.1-flash-live-preview`) song song REST cũ
+để né rate-limit + giảm delay bài dài; tính năng nhạc nền/quảng cáo phát
+khi hàng đợi rỗng (nguồn URL hoặc kênh Telegram riêng); fix gốc lỗi
+`'int' object has no attribute 'chat_id'` (join_as phải resolve InputPeer
+thật); graceful shutdown (SIGTERM) + `STARTUP_DELAY_SECONDS` né
+`AuthKeyDuplicatedError` khi Railway deploy chồng; gộp tin khi hàng đợi
+dồn thay vì bỏ bớt; bỏ đọc tag phiên bản dịch + link. Bro đã xác nhận
+(09/09): fix InputPeer và graceful shutdown ĐÃ verify ổn qua log thật;
+nixpacks.toml đang theo dõi thêm (chưa chắc ổn định dài hạn, do resolve
+version tự động). py-tgcalls nâng lên `3.0.0rc3` / ntgcalls `3.0.0rc2`.
+
+Kế thừa v0.4.0: tính năng mới: menu chọn giọng đọc/accent/
 tốc độ, theo từng kênh riêng — 3 chế độ Auto/Single/Dual, xem CHANGELOG
 [0.4.0] để rõ thiết kế + kỹ thuật (accent qua style instruction, tốc độ
 qua ffmpeg atempo — cả 2 đã verify qua docs Google + 2 project tham
-khảo). CHƯA deploy thử để nghe kết quả thực tế.
+khảo). Đã deploy, chạy tương đối ổn định theo xác nhận của bro (09/09).
 Kế thừa v0.3.14: fix crash khi Telegram sự cố phía server —
 thêm `_login_with_retry()` bắt `RpcCallFailError`/`ValueError`/
 `ConnectionError`/`OSError` với backoff vô hạn cho cả 2 lần login, không

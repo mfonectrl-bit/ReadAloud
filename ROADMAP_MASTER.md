@@ -1,6 +1,32 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-09 (bro xác nhận từng mục)
+
+- [x] Đồng bộ lại docs (CHANGELOG/PROJECT_STATE/ROADMAP) cho khớp code
+      thật — xem CHANGELOG [0.5.0]/[0.5.1].
+- [x] Fix tiếng bíp chuyển tiếp phát NGAY rồi mới chờ TTS (khoảng lặng dài
+      không đoán trước) → giờ chuẩn bị audio xong mới bíp + chờ cố định
+      5s rồi đọc. Xem CHANGELOG [0.5.1]. **Còn 1 việc:** deploy thử nghe
+      thật, xác nhận cảm giác liền mạch + tinh chỉnh lại mốc 5s nếu cần.
+- [x] Fix InputPeer (`chat_id` bug) — bro xác nhận ĐÃ ổn qua log thật.
+- [x] nixpacks.toml (ffmpeg) — bro xác nhận build/chạy lại bình thường,
+      TỰ THEO DÕI thêm vài ngày, chưa cần AI làm gì tiếp (nguồn gốc thay
+      đổi: Grok AI sửa, phiên Claude trước sửa đè gây lỗi rồi revert lại
+      đúng bản Grok — xem CHANGELOG [0.5.0]).
+- [x] Graceful shutdown / `STARTUP_DELAY_SECONDS` né `AuthKeyDuplicatedError`
+      — bro xác nhận ĐÃ ổn.
+- [x] ~~Đọc tin "nóng" ngắt ngang~~ — QUYẾT ĐỊNH KHÔNG LÀM (bro 09/09):
+      thực tế app đọc hết tin khá nhanh nên không cần cơ chế ngắt ngang.
+- [x] ~~Tóm tắt bài trước khi đọc~~ — QUYẾT ĐỊNH KHÔNG LÀM (bro 09/09):
+      tin nguồn toàn tin vắn, không cần tóm tắt.
+- [x] ~~Lọc/ưu tiên tin khi quá tải~~ — QUYẾT ĐỊNH KHÔNG LÀM (bro 09/09):
+      giữ đọc tuần tự đơn giản, không cần tiêu chí ưu tiên (đã có gộp tin
+      ở v0.5.0 để không bỏ tin khi dồn nhiều, coi như đủ).
+- [ ] 🟡 Test đa kênh song song thật (≥2 kênh khác nhau /attach cùng lúc)
+      — bro xác nhận CHƯA có điều kiện test, để đó chờ khi nào có.
+
 ## Phase 1 — MVP, 1 account, N kênh của Zosh (code xong ở v0.1.0, CHƯA deploy)
+
 - [x] Pipeline đầy đủ: fetch → queue → TTS → audio → voice chat.
 - [x] 2 chế độ: đọc tuần tự / đọc bản tin được chọn.
 - [x] Điều khiển qua DM (nút bấm).
@@ -79,46 +105,26 @@
 - [ ] Giới hạn/gói dịch vụ nếu mở public (số kênh tối đa, tần suất đọc...).
 - [ ] Theo dõi chi phí TTS (tỷ lệ theo ký tự) nếu số lượng kênh/tin tăng.
 
-## Phase 4 — Tính năng dự kiến tiếp theo (Zosh xác nhận muốn làm, 2026-09-07)
+## Phase 4 — Tính năng dự kiến tiếp theo
 
-Chưa code, mới ghi lại ý để không quên. Thứ tự liệt kê KHÔNG phải thứ tự ưu
-tiên — cần bàn lại với Zosh trước khi bắt tay vào cái nào.
+Cập nhật 2026-09-09 — bro đã rà soát và chốt xong hầu hết, xem mục "Rà
+soát 2026-09-09" ở đầu file để biết lý do từng quyết định.
 
-- [ ] **Đọc tin "nóng" ngắt ngang** — hiện tin mới luôn xếp cuối hàng đợi,
-      đọc tuần tự lần lượt. Cần: (1) cách xác định tin nào là "nóng" (theo
-      emoji nguồn tự gắn sẵn như 🔴/❗, theo từ khoá, hay theo tag riêng?),
-      (2) hành vi ngắt: dừng ngay bài đang đọc giữa chừng hay đọc xong câu/
-      đoạn hiện tại rồi mới chen ngang, (3) sau khi đọc xong tin nóng có
-      quay lại đúng chỗ đang dở của bài bị ngắt hay bỏ qua luôn bài đó.
-- [ ] **Tóm tắt bài trước khi đọc** — thay vì đọc nguyên văn như hiện tại.
-      Cần quyết: tóm tắt toàn bộ bài luôn, hay chỉ tóm tắt nếu bài dài quá
-      1 ngưỡng nào đó (giữ đọc nguyên văn cho bài ngắn)? Dùng chung Gemini
-      key đang có hay cần thêm bước gọi API riêng (tốn thêm quota/tiền)?
-- [ ] **Lọc/ưu tiên tin khi quá tải** — hàng đợi dài quá nhanh so với tốc
-      độ đọc (log thật 2026-09-07: 6 tin trong 9 phút, đọc 1 tin ~1-2 phút
-      → không đuổi kịp nếu nhiều kênh/nguồn cùng đổ tin). Cần quyết tiêu
-      chí ưu tiên (theo nguồn, theo từ khoá, theo độ dài, theo thời gian
-      đăng...) và hành vi khi vượt `MAX_QUEUE_SIZE` (hiện tại: tự trim bài
-      CŨ NHẤT — có thể cần đổi thành trim bài ÍT QUAN TRỌNG NHẤT).
-- [ ] **Test đa kênh song song thật** — kiến trúc đã hỗ trợ từ đầu
+- [x] **Điều chỉnh tốc độ đọc / đổi giọng đọc** — xong ở v0.4.0 (menu
+      Auto/Single/Dual + accent + tốc độ theo từng kênh).
+- [x] **Phát nhạc nền / audio quảng cáo giữa lúc không có bản tin** — xong
+      (retroactive) ở v0.5.0 (`core/background_music.py`, nguồn URL hoặc
+      kênh Telegram riêng, tự ngắt khi có tin mới, có tiếng chuyển tiếp).
+- [x] ~~Đọc tin "nóng" ngắt ngang~~ — KHÔNG LÀM (bro 09/09: app đọc hết
+      tin đủ nhanh, không cần ngắt ngang).
+- [x] ~~Tóm tắt bài trước khi đọc~~ — KHÔNG LÀM (bro 09/09: tin nguồn toàn
+      tin vắn, không cần tóm tắt).
+- [x] ~~Lọc/ưu tiên tin khi quá tải~~ — KHÔNG LÀM (bro 09/09: giữ đọc tuần
+      tự đơn giản; gộp tin ở v0.5.0 coi như đủ để không mất tin khi dồn).
+- [ ] 🟡 **Test đa kênh song song thật** — kiến trúc đã hỗ trợ từ đầu
       (`ChannelManager`, xem Phase 1) nhưng CHƯA test thật với ≥2 kênh tin
-      khác nhau `/attach` cùng lúc trên cùng 1 account — cần xác nhận
-      không đá nhau khi cả 2 cùng có tin mới gần như đồng thời.
-- [ ] **Điều chỉnh tốc độ đọc / đổi giọng đọc** — giống tính năng `/speed`
-      đã có ở project "AI Voice Chat" (`gemini_live.py`/`session_manager.py`
-      bên đó, mặc định 1.3x). Cần quyết: tốc độ set theo TỪNG KÊNH hay
-      chung toàn bot? Đổi giọng đọc (nếu Gemini TTS hỗ trợ nhiều giọng) có
-      cần thiết hay chỉ cần chỉnh tốc độ là đủ?
-- [ ] **Phát nhạc nền / audio quảng cáo giữa lúc không có bản tin** — nhạc
-      nhẹ hoặc đoạn quảng cáo audio, phát xen kẽ khi hàng đợi rỗng (thay vì
-      im lặng hoàn toàn như hiện tại — xem `play_next_sequential()`: hết
-      hàng đợi chỉ log + thông báo DM, không phát gì cả). Cần quyết: (1)
-      nguồn nhạc/quảng cáo lấy từ đâu (upload sẵn file, hay link ngoài?),
-      (2) phát ngẫu nhiên hay theo playlist tuần tự, (3) khi có tin mới về
-      giữa lúc đang phát nhạc nền thì ngắt nhạc ngay hay đợi hết bài nhạc,
-      (4) có cần lặp lại nhạc nền liên tục hay chỉ phát 1 lượt rồi im lặng
-      tiếp tới khi có tin.
+      khác nhau `/attach` cùng lúc — bro xác nhận CHƯA có điều kiện test,
+      để đó chờ khi nào có.
 
 ## Ý tưởng chưa quyết định, để đó
-(Trống — 3 ý cũ ở đây đã chuyển thành mục chính thức ở Phase 4 phía trên:
-đọc tin nóng ngắt ngang, tóm tắt trước khi đọc, lọc/ưu tiên khi quá tải.)
+(Trống.)

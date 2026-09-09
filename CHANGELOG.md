@@ -2,6 +2,116 @@
 
 ---
 
+## [0.5.1] — 2026-09-09 — Fix: tiếng bíp xong vẫn im lặng lâu mới đọc (không "real-time")
+
+### Bug (report từ bro, verify được qua code)
+Ở cả 2 chỗ chuyển tiếp nhạc nền → đọc tin (tin mới về giữa lúc đang phát
+nhạc, và nhạc nền tự hết), code cũ phát tiếng bíp NGAY rồi mới bắt đầu chạy
+TTS phía sau (`_interrupt_music_and_speak()`) hoặc chạy TTS song song
+nhưng không đồng bộ thời điểm phát (`_on_stream_end_locked()` nhánh
+`was_music`). Hệ quả: sau tiếng bíp là khoảng lặng dài NGẮN/DÀI tùy thời
+gian TTS chạy xong (không cố định, không đoán trước được) — nghe không
+liền mạch, mất cảm giác real-time.
+
+### Yêu cầu bro (2026-09-09)
+Không bíp ngay khi có tin — xử lý TTS ngầm trước; chỉ khi audio đã sẵn
+sàng mới bíp; bíp xong chờ đúng ~5 giây (cố định) rồi đọc ngay.
+
+### Đã code (1 file: `core/news_engine.py`)
+- Thêm hằng số `_CHIME_TO_READ_DELAY_S = 5.0` — khoảng chờ CỐ ĐỊNH sau khi
+  bíp phát xong, trước khi đọc.
+- Tách logic "chuẩn bị audio" (TTS đoạn đầu + convert 48kHz, KHÔNG phát)
+  ra hàm dùng chung mới `_prepare_item_audio()` — trước đây nằm nguyên
+  trong `_speak_item()`. `_speak_item()` giờ chỉ còn gọi hàm này rồi phát,
+  hành vi bên ngoài giữ nguyên y hệt cũ (đã diff xác nhận không đổi logic
+  khi không có nhạc nền).
+- `_interrupt_music_and_speak()` (tin mới về giữa lúc đang phát nhạc): đảo
+  thứ tự — pop tin + `_prepare_item_audio()` chạy NGẦM trong lúc nhạc nền
+  VẪN ĐANG PHÁT (không cắt nhạc, không bíp). Chỉ khi audio sẵn sàng mới:
+  dừng nhạc → bíp → `asyncio.sleep(_CHIME_TO_READ_DELAY_S)` → phát tin.
+- `_on_stream_end_locked()` nhánh `was_music` (nhạc nền tự hết, còn tin
+  trong hàng đợi): bỏ cơ chế chạy `play_next_sequential()` song song với
+  chime bằng `asyncio.create_task` (không đồng bộ thời điểm) — thay bằng
+  cùng thứ tự: chuẩn bị audio trước → bíp → chờ cố định → phát. Đơn giản
+  hoá, bỏ hẳn race giữa `speak_task` và chime.
+- Tin rỗng/lỗi TTS trong lúc chuẩn bị: bỏ qua, thử tin kế tiếp qua
+  `play_next_sequential()` bình thường — KHÔNG bíp cho trường hợp lỗi này
+  (giữ đúng tinh thần bíp chỉ báo hiệu khi THẬT SỰ sắp đọc).
+
+### Verify trước khi xuất
+- `python3 -m ast` parse OK, không lỗi cú pháp.
+- Diff phạm vi: CHỈ `core/news_engine.py` thay đổi, không đụng file khác.
+- Đã soát lại toàn bộ 3 điểm gọi cũ (`_speak_item`, `_interrupt_music_and_speak`,
+  nhánh `was_music`) để đảm bảo state (`now_playing`, `_chunk_queue`,
+  `_ignore_stream_ends`, `_playing_chime`) được set/dọn đúng như logic cũ,
+  chỉ đổi THỨ TỰ chime vs TTS.
+- CHƯA deploy thử nghe thật — cần bro xác nhận cảm giác "liền mạch" sau
+  khi deploy, và tinh chỉnh lại `_CHIME_TO_READ_DELAY_S` (hiện 5s) nếu
+  thấy dài/ngắn quá.
+
+---
+
+## [0.5.0] — 2026-09-08/09 — Đồng bộ lại các thay đổi CHƯA từng ghi doc (Live API TTS, nhạc nền, fix InputPeer, graceful shutdown...)
+
+### Bối cảnh
+Giữa v0.4.0 (08/09) và bản zip bro gửi hôm nay có **15 commit** không được
+ghi vào CHANGELOG/PROJECT_STATE/ROADMAP (đổi hơn 1000 dòng code, nhiều
+file). Mục này ghi lại RETROACTIVE toàn bộ để tài liệu khớp code thật —
+không phải code mới làm hôm nay, chỉ là chép lại đúng những gì đã có sẵn
+trong bản zip bro gửi.
+
+### Đã đổi (theo file, tổng hợp từ git log + diff thật)
+- **`core/tts.py` — thêm nhánh Gemini Live API cho TTS streaming**
+  (`synthesize_chunk_live()`, model `gemini-3.1-flash-live-preview`, cấu
+  hình qua `TTS_LIVE_MODEL` trong `config.py`), chạy SONG SONG với REST
+  `generateContent` cũ (`synthesize_chunk()`) — REST thử trước, Live là
+  fallback khi REST lỗi/timeout (xem `_synth_and_convert()` trong
+  `news_engine.py`). Lý do: REST rate-limit thấp (~3 req/phút) gây delay
+  cộng dồn cho bài dài nhiều đoạn (~30s). Model Live ép đọc nguyên văn qua
+  system instruction (không tóm tắt/hỏi lại — đặc thù model hội thoại).
+- **`core/background_music.py` (mới) + `core/sound_effects.py` (mở
+  rộng)** — tính năng nhạc nền/quảng cáo phát khi hàng đợi rỗng, nguồn từ
+  `BGMUSIC_URLS` (link tải 1 lần, cache `/tmp`) hoặc
+  `BGMUSIC_TELEGRAM_CHANNEL` (kênh Telegram riêng Zosh tự up, bot quét +
+  tải khi cần) — KHÔNG đóng gói file nhạc kèm project (né giới hạn dung
+  lượng build image Railway). Tự ngắt ngay khi có tin mới. Tiếng "ping-pong"
+  chuyển tiếp (`generate_news_stinger_pcm()`, sinh bằng sóng sine thuần
+  Python, không cần file audio ngoài) phát ĐÚNG lúc chuyển nhạc→tin.
+- **`core/voice_manager.py` — fix gốc lỗi `'int' object has no attribute
+  'chat_id'`** (bug lặp lại nhiều lần từ trước, chưa rõ nguyên nhân): xác
+  định `join_as` trong `GroupCallConfig` phải là `InputPeer` thật (qua
+  `_resolve_join_as()` → `client.get_input_entity()`), không phải raw int
+  như code cũ — áp dụng cho cả `play_pcm()` và `play_file()` (mới, dùng
+  cho phát file nhạc nền không qua `audio_convert.py`).
+- **`main.py` — graceful shutdown + né `AuthKeyDuplicatedError`**: bắt
+  `SIGTERM`/`SIGINT`, disconnect sạch client trước khi thoát; thêm
+  `STARTUP_DELAY_SECONDS` (mặc định 8s) chờ trước khi connect — tránh 2
+  container (cũ/mới) cùng dùng 1 session lúc Railway deploy chồng; bắt
+  riêng `AuthKeyDuplicatedError` (session bị Telegram huỷ vĩnh viễn) —
+  KHÔNG retry, log rõ hướng dẫn generate session mới.
+- **`core/news_engine.py` — gộp tin khi hàng đợi dồn** thay vì bỏ bớt tin
+  cũ (`_pop_coalesced_from_queue()`), và bỏ đọc tag phiên bản dịch (vd
+  `GM3.1:`) + đọc nguyên văn link (thay bằng "Xem link ở bản tin").
+- **`requirements.txt`**: nâng `py-tgcalls` → `3.0.0rc3` / `ntgcalls` →
+  `3.0.0rc2` (bản REST cũ dính lại lỗi `TypeError`/`AttributeError` nội bộ
+  `BridgedClient`); thêm `google-genai==2.8.0` (SDK cho Live API TTS).
+- **`nixpacks.toml`** — 1 dòng (`nixPkgs`), sửa qua lại vài lần (xem ghi
+  chú authorship bên dưới) — bản hiện tại: `["...", "ffmpeg"]` để nối
+  thêm package mặc định thay vì ghi đè mất.
+
+### Ghi chú quan trọng (theo bro xác nhận 2026-09-09)
+- Sửa `nixpacks.toml` KHÔNG phải do phiên làm việc "sáng nay" — bản gốc
+  do Grok AI sửa, 1 phiên Claude khác sửa đè lên và gây lỗi, nên đã revert
+  lại đúng bản Grok AI (chính là bản trong zip bro gửi hiện tại). Đã
+  deploy lại, chạy bình thường — nhưng CHƯA chắc chắn ổn định dài hạn
+  (nixpacks tự động resolve version gói theo thời điểm build, có thể đổi
+  hành vi không báo trước). Bro sẽ tự theo dõi thêm, báo lại nếu phát sinh
+  lỗi mới — KHÔNG cần hành động gì thêm lúc này.
+- Fix InputPeer (`chat_id` bug) và graceful shutdown/`AuthKeyDuplicatedError`
+  — bro xác nhận ĐÃ verify ổn (log Railway thật), không còn vướng.
+
+---
+
 ## [0.4.0] — 2026-09-08 — Tính năng mới: chọn giọng đọc / accent / tốc độ
 
 ### Yêu cầu
