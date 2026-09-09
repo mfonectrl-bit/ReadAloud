@@ -48,11 +48,9 @@ _TELEGRAM_SCAN_LIMIT = 500   # quét tối đa bấy nhiêu tin gần nhất tro
 
 
 class BackgroundMusicLibrary:
-
-    class BackgroundMusicLibrary:
     @staticmethod
     def clear_cache() -> None:
-        """Xóa toàn bộ file cache nhạc nền cũ khi khởi động."""
+        """Xóa toàn bộ file cache nhạc nền cũ."""
         if os.path.exists(_CACHE_DIR):
             for f in glob.glob(os.path.join(_CACHE_DIR, "*")):
                 try:
@@ -65,24 +63,8 @@ class BackgroundMusicLibrary:
         """telethon_client: userbot client (đã login) — CHỈ cần nếu dùng
         nguồn kênh Telegram (config.BGMUSIC_TELEGRAM_CHANNEL). Không dùng
         nguồn này thì truyền None cũng được, không ảnh hưởng gì."""
-        self.clear_cache()  # <--- TỰ ĐỘNG DỌN CACHE CŨ TẠI ĐÂY
+        self.clear_cache()  # Tự động dọn dẹp cache cũ khi ứng dụng khởi chạy
 
-        self._url_tracks: List[str] = []          # đã tải sẵn, local path, sync
-        self._client = telethon_client
-        self._tg_channel_entity = None
-        self._tg_message_ids: List[int] = []       # CHƯA tải, chỉ lưu ID
-        self._seq_index = 0                        # index tuần tự (round-robin)
-        self._download_urls()
-        self._prefetched_path: Optional[str] = None
-        total = len(self._url_tracks) + len(self._tg_message_ids)
-        if total:
-            log.info(f"[BackgroundMusic] Sẵn sàng {total} bài nhạc nền/quảng cáo "
-                     f"({len(self._url_tracks)} từ URL, {len(self._tg_message_ids)} chờ quét kênh Telegram).")
-            
-    def __init__(self, telethon_client=None):
-        """telethon_client: userbot client (đã login) — CHỈ cần nếu dùng
-        nguồn kênh Telegram (config.BGMUSIC_TELEGRAM_CHANNEL). Không dùng
-        nguồn này thì truyền None cũng được, không ảnh hưởng gì."""
         self._url_tracks: List[str] = []          # đã tải sẵn, local path, sync
         self._client = telethon_client
         self._tg_channel_entity = None
@@ -193,22 +175,22 @@ class BackgroundMusicLibrary:
             return None
 
     async def prefetch_next(self) -> Optional[str]:
-            """Tải trước bài nhạc nền tiếp theo vào cache để chuẩn bị phát ngay."""
-            tg_count = len(self._tg_message_ids)
-            url_count = len(self._url_tracks)
-            pool_size = tg_count + url_count
-            if pool_size == 0:
-                self._prefetched_path = None
-                return None
+        """Tải trước bài nhạc nền tiếp theo vào cache để chuẩn bị phát ngay."""
+        tg_count = len(self._tg_message_ids)
+        url_count = len(self._url_tracks)
+        pool_size = tg_count + url_count
+        if pool_size == 0:
+            self._prefetched_path = None
+            return None
 
-            # Lấy index tuần tự tiếp theo nhưng chưa tăng self._seq_index vội (hoặc tính trước)
-            idx = self._seq_index % pool_size
-            if idx < tg_count:
-                message_id = self._tg_message_ids[idx]
-                self._prefetched_path = await self._download_telegram_message(message_id)
-            else:
-                self._prefetched_path = self._url_tracks[idx - tg_count]
-            return self._prefetched_path
+        # Lấy index tuần tự tiếp theo
+        idx = self._seq_index % pool_size
+        if idx < tg_count:
+            message_id = self._tg_message_ids[idx]
+            self._prefetched_path = await self._download_telegram_message(message_id)
+        else:
+            self._prefetched_path = self._url_tracks[idx - tg_count]
+        return self._prefetched_path
 
     async def pick_random(self) -> Optional[str]:
         """Lấy bài nhạc nền đã prefetch sẵn. Nếu chưa prefetch thì mới tải."""
