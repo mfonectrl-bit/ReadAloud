@@ -1,7 +1,16 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-09
-**Current version:** v0.5.7 — THỬ NGHIỆM bù treble cho nhạc nền khi
+**Current version:** v0.6.0 — Tải nhạc/quảng cáo từ kênh Telegram bằng
+FastTelethon thật (đa kết nối song song, xem CHANGELOG [0.6.0] mục 2) +
+fix thứ tự phát nhạc nền nhảy/lặp bài (mục 1) + fix khựng-rồi-tăng-tốc
+kiểu bắt kịp livestream khi phát nhạc nền trên Railway Free/Hobby (CPU
+thấp) — do prefetch chạy tải+convert nặng CÙNG LÚC với audio real-time,
+đã tách convert ra khỏi lúc đang phát (mục 3). 🔴 CHƯA nghe thật qua
+Railway để xác nhận hết khựng hẳn — bro cần deploy + nghe thử báo lại.
+Xem CHANGELOG [0.6.0] để biết chi tiết từng phần.
+
+**Trước đó (v0.5.7):** — THỬ NGHIỆM bù treble cho nhạc nền khi
 `BGMUSIC_VOLUME` < 1.0. Sau [0.5.6], bro báo volume giảm đúng nhưng tiếng
 "bí"/mất treble. Đo đạc thật xác định: pipeline ffmpeg của mình tuyến
 tính hoàn toàn, KHÔNG phải nguồn gây mất treble (đã loại trừ bằng đo

@@ -2,6 +2,14 @@
 
 ## Rà soát 2026-09-09 (bro xác nhận từng mục)
 
+- [ ] 🔴 Deploy v0.6.0, nghe thật xem còn hiện tượng "khựng rồi tăng tốc
+      như bắt kịp livestream" khi phát nhạc nền không (đã tách bước
+      convert ffmpeg ra khỏi lúc đang prefetch/đang phát — xem CHANGELOG
+      [0.6.0] mục 3). Nếu vẫn còn: cân nhắc giới hạn số kết nối song song
+      của FastTelethon, hoặc nâng Railway plan (đang Free/Hobby CPU
+      thấp/shared).
+- [ ] 🔴 Deploy v0.6.0, xác nhận nhạc nền phát ĐÚNG THỨ TỰ round-robin,
+      không còn nhảy/lặp bài (xem CHANGELOG [0.6.0] mục 1).
 - [ ] 🔴 Deploy v0.5.7, xác nhận tiếng nhạc nền khi giảm `BGMUSIC_VOLUME`
       đã bớt "bí"/mất treble chưa (thử nghiệm bù `treble=g=4:f=8000` +
       `highpass=f=60` trong `convert_file_to_wav48k()` — đối phó AGC/

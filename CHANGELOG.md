@@ -2,6 +2,87 @@
 
 ---
 
+## [0.6.0] — 2026-09-09 — FastTelethon (tải nhạc đa luồng thật) + fix khựng/tăng tốc do tranh CPU
+
+### Bối cảnh
+Từ [0.5.7] đến bản này bro tự sửa nhiều commit không kịp ghi changelog đầy
+đủ (`bfcb60b`..`4ae2bc3`). Phiên này AI đã diff lại toàn bộ code so với
+[0.5.7] để đối chiếu, xác nhận đúng những gì thực sự đổi, rồi gộp lại
+thành 1 mục duy nhất cho dễ theo dõi.
+
+### 1. Fix thứ tự phát nhạc nền (round-robin) bị nhảy/lặp bài
+`core/background_music.py` — `prefetch_next()` đổi từ tải đồng bộ (block
+tới lúc xong mới trả) sang chạy ngầm bằng `asyncio.Task`, có guard không
+cho tạo prefetch chồng lên prefetch đang chạy. Mấu chốt: `_seq_index`
+(chỉ số vòng lặp qua danh sách bài) tăng NGAY khi bắt đầu prefetch thay vì
+tăng sau khi tiêu thụ ở `pick_random()` như bản cũ — bản cũ có race: task
+prefetch chạy ngầm (fire-and-forget từ `news_engine.py`) chưa kịp xong thì
+`pick_random()` đã rơi vào nhánh fallback, tính lại index CHƯA đổi → lệch
+với task ngầm đang chạy → nhảy/lặp bài. Đã `py_compile` + đọc lại logic,
+hợp lý về race condition; CHƯA có log Railway thật xác nhận hết hẳn.
+
+Đi kèm: bản sửa đầu tiên thiếu `import asyncio` ở đầu file → chắc chắn
+crash `NameError` khi gọi `prefetch_next()` — bro đã tự phát hiện và thêm
+dòng import (verify: code hiện tại đã có).
+
+### 2. Tải nhạc/quảng cáo từ kênh Telegram bằng FastTelethon (đa kết nối song song)
+`core/fast_telethon.py` (mới) + `requirements.txt` (+`cryptg`,
++`FastTelethonhelper`). `download_media_fast()` dùng
+`FastTelethonhelper.download_file()` — tải file bằng NHIỀU kết nối DC
+song song (nhanh hơn hẳn `client.download_media()` mặc định với file
+lớn), fallback về `download_media()` mặc định nếu lỗi bất kỳ lý do gì
+(không được phép làm crash luồng phát nhạc).
+
+⚠️ Lưu ý: bản đầu tiên của `fast_telethon.py` (khi AI mới kiểm tra) thực
+ra CHỈ gọi `client.download_media()` như cũ dù có tên/docstring là
+"FastTelethon" — không có tải đa luồng thật. Bro đã tự sửa lại đúng bằng
+`download_file()` thật ở các commit `021eb1e`→`4ae2bc3`. Tốc độ tải nhanh
+hơn trước đó (nếu có) chỉ đến từ `cryptg` (Telethon tự dùng để tăng tốc
+mã hoá/giải mã MTProto) — đã verify qua tài liệu cộng đồng, KHÔNG phải từ
+"đa luồng" chưa wire.
+
+### 3. Fix khựng rồi tăng tốc như bắt kịp livestream khi phát nhạc nền
+**Bug report (bro, 2026-09-09):** nhạc nền đang phát bị khựng, sau đó tốc
+độ phát bị đẩy nhanh bất thường như kiểu "chạy bù cho kịp" giống hiện
+tượng đồng bộ livestream.
+
+**Nguyên nhân (suy luận từ đọc code + xác nhận Railway đang chạy plan
+Free/Hobby CPU thấp/shared — CHƯA có log CPU/audio Railway thật lúc xảy
+ra khựng để verify 100%):** `prefetch_next()` chạy `asyncio.Task` NGẦM
+trong lúc track hiện tại đang phát real-time, và task đó làm CẢ 2 việc
+nặng CÙNG LÚC: (a) tải đa kết nối song song (FastTelethon, tốn
+network+CPU cho crypto dù có cryptg), (b) convert bằng `ffmpeg`
+(`convert_file_to_wav48k()`, CPU-bound). Trên container CPU thấp, 2 việc
+này tranh CPU với tiến trình đang đẩy audio real-time vào voice chat →
+rớt frame → cơ chế đồng bộ của tgcalls tự đẩy nhanh lại để bắt kịp mốc
+thời gian → đúng triệu chứng "khựng rồi tăng tốc".
+
+**Fix (theo lựa chọn bro xác nhận — giữ FastTelethon, hoãn convert):**
+tách `prefetch_next()` thành 2 giai đoạn:
+- Trong lúc track hiện tại đang phát: CHỈ tải raw bằng FastTelethon
+  (`_prefetch_telegram_raw()`), KHÔNG convert.
+- Khi `pick_random()` cần bài tiếp theo (lúc track trước đã phát xong,
+  không còn tranh CPU với audio real-time nữa): mới chạy `ffmpeg` convert
+  (`_finish_convert()`).
+- Nếu bài đã có sẵn trong cache (`tg_{id}_converted.wav` — trường hợp
+  thường gặp nhất vì playlist quay vòng round-robin, chỉ lần đầu mỗi bài
+  mới cần tải+convert) → dùng luôn, không tốn gì thêm, hành vi y hệt bản
+  trước.
+
+File thay đổi: `core/background_music.py` (thêm `_finish_convert()`,
+`_prefetch_telegram_raw()`, sửa `prefetch_next()`/`pick_random()`, thêm
+field `_prefetch_message_id`).
+
+🔴 **CHƯA verify bằng log/nghe thật trên Railway** — sandbox không có
+network/không deploy được. Đây là fix dựa trên suy luận kỹ thuật có căn
+cứ (đúng cơ chế tgcalls catch-up + đúng thời điểm bug xuất hiện trùng lúc
+áp FastTelethon thật), không phải đoán mò, nhưng cần bro nghe thử lại sau
+khi deploy để xác nhận hết hẳn hay chỉ đỡ hơn. Nếu vẫn còn, khả năng cần
+thêm bước giới hạn số kết nối song song của FastTelethon hoặc cân nhắc
+nâng cấp Railway plan (giới hạn hạ tầng, không fix được thuần code).
+
+---
+
 ## [0.5.7] — 2026-09-09 — Thử nghiệm bù treble cho nhạc nền khi giảm volume
 
 ### Bug (report từ bro: sau fix [0.5.6], volume giảm đúng nhưng tiếng "bí", mất nhiều treble)
