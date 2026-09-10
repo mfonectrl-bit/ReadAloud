@@ -224,7 +224,9 @@ class NewsEngine:
 
     def _kick_off_prefetch(self) -> None:
         """Bắt đầu synth NGẦM đoạn `_chunk_queue[0]` (nếu còn đoạn).
-        Hết đoạn trong tin → prefetch TIN KẾ để giảm delay giữa 2 bản tin."""
+        Đồng thời luôn cố gắng giữ 1 tin kế đã prefetch sẵn (buffer 1 tin)
+        để hết tin hiện tại là phát luôn, không chờ TTS → giảm delay giữa
+        2 bản tin mà không gây co giật âm thanh (TTS chạy nền song song)."""
         if self._chunk_queue:
             next_text = self._chunk_queue[0]
             self._prefetch_task = asyncio.create_task(
@@ -232,8 +234,8 @@ class NewsEngine:
             )
         else:
             self._prefetch_task = None
-            # Đang phát đoạn CUỐI của tin hiện tại → tranh thủ synth tin kế.
-            asyncio.create_task(self._kick_off_next_item_prefetch())
+        # Buffer 1 tin kế: kick sớm (không đợi đoạn cuối) để tin sau sẵn sàng.
+        asyncio.create_task(self._kick_off_next_item_prefetch())
 
     async def _kick_off_next_item_prefetch(self) -> None:
         """Pop sẵn 1 tin kế + synth đoạn đầu trong lúc tin hiện tại còn phát."""
@@ -526,7 +528,7 @@ class NewsEngine:
         await self._refresh_panel(self.channel_id)
         self._chunk_queue = list(chunks_rest)
         self._chunk_voice, self._chunk_accent, self._chunk_speed = voice, accent, speed
-        self._kick_off_prefetch()
+        self._kick_off_prefetch()  # chunk + buffer tin kế tiếp theo
         try:
             await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
             log.info(f"[{self.channel_id}] Phát tin prefetch ngay (không chờ TTS).")
