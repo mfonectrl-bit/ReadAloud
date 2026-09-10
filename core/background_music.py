@@ -27,11 +27,19 @@ Nếu KHÔNG cấu hình gì cả (cả BGMUSIC_URLS rỗng lẫn không set
 BGMUSIC_TELEGRAM_CHANNEL) → pick_random() luôn trả None → tính năng TỰ
 TẮT, hành vi y hệt trước khi có tính năng này (im lặng chờ tin mới) —
 không phá gì của người không dùng tính năng này.
+
+[2026-09-10] Pre-buffer 2 bài sẵn (ready queue):
+  - Luôn giữ tối đa 2 file đã convert sẵn → pick_random() gần như instant.
+  - Refill chỉ chạy sau khi lấy 1 bài ra khỏi buffer (không prefetch
+    trong lúc đang đọc tin). Mục tiêu: hết tranh CPU với audio real-time
+    trên Railway Free/Hobby, tránh vấp + dồn tiếng, đồng thời delay nhạc
+    sau hết tin ≈ 0.
 """
 import asyncio
 import glob
 import hashlib
 import os
+from collections import deque
 from typing import List, Optional
 
 import requests
@@ -47,6 +55,7 @@ _AUDIO_EXTS = (".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".opus")
 _CACHE_DIR = "/tmp/bgmusic_cache"
 _DOWNLOAD_TIMEOUT = 30   # giây — nhạc/quảng cáo thường vài MB, không cần lâu hơn
 _TELEGRAM_SCAN_LIMIT = 500   # quét tối đa bấy nhiêu tin gần nhất trong kênh nhạc
+_READY_BUFFER_SIZE = 2       # số bài đã convert sẵn để tránh delay + tranh CPU
 
 
 class BackgroundMusicLibrary:
@@ -72,11 +81,14 @@ class BackgroundMusicLibrary:
         self._tg_channel_entity = None
         self._tg_message_ids: List[int] = []       # CHƯA tải, chỉ lưu ID
         self._seq_index = 0                        # index tuần tự (round-robin)
+
+        # Ready buffer: path đã sẵn sàng phát (Telegram = WAV converted,
+        # URL = file cache gốc). maxlen bảo vệ không phình.
+        self._ready_buffer: deque = deque(maxlen=_READY_BUFFER_SIZE)
+        self._fill_lock = asyncio.Lock()
+        self._fill_task: Optional[asyncio.Task] = None
+
         self._download_urls()
-        # LƯU TASK ĐANG PREFETCH (thay vì lưu string path)
-        self._prefetch_task: Optional[asyncio.Task] = None
-        self._prefetch_message_id: Optional[int] = None
-        self._prefetched_path: Optional[str] = None
         total = len(self._url_tracks) + len(self._tg_message_ids)
         if total:
             log.info(f"[BackgroundMusic] Sẵn sàng {total} bài nhạc nền/quảng cáo "
@@ -111,8 +123,13 @@ class BackgroundMusicLibrary:
         client.start()). Không gọi được trong __init__ vì __init__ là hàm
         đồng bộ còn quét kênh cần gọi API bất đồng bộ của Telethon.
         Bỏ qua êm nếu không cấu hình BGMUSIC_TELEGRAM_CHANNEL hoặc không
-        có client — tính năng chỉ dùng nguồn URL (nếu có)."""
+        có client — tính năng chỉ dùng nguồn URL (nếu có).
+
+        Sau khi quét xong, kick fill buffer (không block startup lâu)."""
         if not self._client or not config.BGMUSIC_TELEGRAM_CHANNEL:
+            # Vẫn có thể fill từ URL
+            if self._url_tracks:
+                asyncio.create_task(self.ensure_buffer())
             return
         try:
             entity = await self._client.get_entity(config.BGMUSIC_TELEGRAM_CHANNEL)
@@ -139,12 +156,11 @@ class BackgroundMusicLibrary:
         self._seq_index = 0   # reset index khi reload nguồn Telegram
         log.info(f"[BackgroundMusic] Quét kênh nhạc '{config.BGMUSIC_TELEGRAM_CHANNEL}': "
                  f"tìm thấy {len(ids)} file audio (trong {_TELEGRAM_SCAN_LIMIT} tin gần nhất).")
+        # Kick fill sẵn 2 bài (chạy nền, không block startup)
+        asyncio.create_task(self.ensure_buffer())
 
     async def _download_telegram_message(self, message_id: int) -> Optional[str]:
-        """Tải + convert ĐẦY ĐỦ, ĐỒNG BỘ (dùng cho nhánh fallback khi chưa
-        từng gọi prefetch_next() — lúc đó không có track nào khác đang phát
-        song song nên chạy đồng bộ ở đây không gây tranh CPU với audio
-        real-time)."""
+        """Tải + convert ĐẦY ĐỦ. Dùng cho fill buffer."""
         # Tìm file wav chuẩn hóa sẵn trong cache
         existing = glob.glob(os.path.join(_CACHE_DIR, f"tg_{message_id}_converted.wav"))
         if existing:
@@ -159,7 +175,6 @@ class BackgroundMusicLibrary:
             ext = msg.file.ext if (msg.file and msg.file.ext) else ".mp3"
             raw_dest = os.path.join(_CACHE_DIR, f"tg_{message_id}_raw{ext}")
 
-            # --- TĂNG TỐC TẢI TỪ TELEGRAM BẰNG FAST TELETHON ---
             path = await download_media_fast(self._client, msg, raw_dest)
             if not path or not os.path.exists(path):
                 return None
@@ -170,21 +185,7 @@ class BackgroundMusicLibrary:
             return None
 
     async def _finish_convert(self, raw_path: str, message_id: int) -> Optional[str]:
-        """Convert file raw -> WAV 48kHz chuẩn (ffmpeg, CPU-bound). Tách
-        riêng khỏi bước tải để prefetch_next() có thể CHỈ tải trong lúc
-        đang phát (network-bound, nhẹ CPU hơn), rồi convert ĐÚNG lúc
-        pick_random() cần dùng — lúc đó track trước đã phát xong, không còn
-        tranh CPU với luồng audio real-time nữa.
-
-        [Lý do sửa] Trên Railway Free/Hobby (CPU thấp/shared): chạy
-        download đa luồng (FastTelethon) + ffmpeg convert CÙNG LÚC trong
-        background Task trong khi track hiện tại đang phát → tranh CPU với
-        luồng đẩy audio real-time → rớt frame → tgcalls tự đẩy nhanh lại để
-        bắt kịp mốc thời gian → nghe như "khựng rồi tăng tốc kiểu
-        livestream". Tách convert ra khỏi prefetch để giảm tranh CPU đúng
-        lúc đang phát (CHƯA verify được bằng log thật trên Railway — cần
-        nghe thử lại sau khi deploy bản này để xác nhận hết hẳn hay chỉ đỡ
-        hơn)."""
+        """Convert file raw -> WAV 48kHz chuẩn (ffmpeg, CPU-bound)."""
         wav_dest = os.path.join(_CACHE_DIR, f"tg_{message_id}_converted.wav")
         ok = await convert_file_to_wav48k(raw_path, wav_dest)
 
@@ -199,100 +200,89 @@ class BackgroundMusicLibrary:
             return wav_dest
         return None
 
-    async def _prefetch_telegram_raw(self, message_id: int):
-        """CHỈ tải RAW (FastTelethon đa luồng) — KHÔNG convert ở đây (xem
-        docstring _finish_convert() lý do). Trả về tuple:
-          ("ready", wav_path)  — đã có sẵn cache converted, dùng luôn.
-          ("raw", raw_path)    — mới tải xong raw, pick_random() sẽ tự convert.
-          (None, None)         — lỗi tải."""
-        existing = glob.glob(os.path.join(_CACHE_DIR, f"tg_{message_id}_converted.wav"))
-        if existing:
-            return ("ready", existing[0])
-        try:
-            msg = await self._client.get_messages(self._tg_channel_entity, ids=message_id)
-            if not msg:
-                log.warning(f"[BackgroundMusic] Tin nhắn nhạc id={message_id} không còn tồn tại.")
-                return (None, None)
-            os.makedirs(_CACHE_DIR, exist_ok=True)
+    def _pool_size(self) -> int:
+        return len(self._tg_message_ids) + len(self._url_tracks)
 
-            ext = msg.file.ext if (msg.file and msg.file.ext) else ".mp3"
-            raw_dest = os.path.join(_CACHE_DIR, f"tg_{message_id}_raw{ext}")
-
-            path = await download_media_fast(self._client, msg, raw_dest)
-            if not path or not os.path.exists(path):
-                return (None, None)
-            return ("raw", path)
-        except Exception as e:
-            log.warning(f"[BackgroundMusic] Prefetch (tải raw) lỗi tin nhắn id={message_id}: {e}")
-            return (None, None)
-
-    async def prefetch_next(self) -> Optional[str]:
-        """Kích hoạt Task tải ngầm bài tiếp theo (CHỈ tải, KHÔNG convert —
-        xem _finish_convert())."""
-        tg_count = len(self._tg_message_ids)
-        url_count = len(self._url_tracks)
-        pool_size = tg_count + url_count
+    async def _prepare_next_track(self) -> Optional[str]:
+        """Lấy bài tiếp theo theo round-robin, tải + convert đầy đủ nếu cần.
+        Trả về path sẵn sàng phát hoặc None."""
+        pool_size = self._pool_size()
         if pool_size == 0:
             return None
 
-        # Nếu đã có 1 task prefetch đang chạy/hoàn thành -> không tạo lại
-        if self._prefetch_task and not self._prefetch_task.done():
-            return None
+        # Thử tối đa pool_size lần để bỏ qua bài lỗi
+        for _ in range(pool_size):
+            idx = self._seq_index % pool_size
+            self._seq_index = (self._seq_index + 1) % pool_size
 
-        idx = self._seq_index % pool_size
-        self._seq_index = (self._seq_index + 1) % pool_size
-
-        # Tạo Task chạy ngầm thực sự cho Telegram / URL
-        if idx < tg_count:
-            message_id = self._tg_message_ids[idx]
-            self._prefetch_message_id = message_id
-            self._prefetch_task = asyncio.create_task(self._prefetch_telegram_raw(message_id))
-        else:
-            url_path = self._url_tracks[idx - tg_count]
-            self._prefetch_message_id = None
-            # Tạo task giả lập trả về path cho URL (nguồn URL không convert
-            # trước, giữ nguyên hành vi cũ — play_file() tự xử lý format)
-            fut = asyncio.Future()
-            fut.set_result(("ready", url_path))
-            self._prefetch_task = fut
-
+            tg_count = len(self._tg_message_ids)
+            if idx < tg_count:
+                message_id = self._tg_message_ids[idx]
+                path = await self._download_telegram_message(message_id)
+                if path and os.path.exists(path):
+                    return path
+            else:
+                url_path = self._url_tracks[idx - tg_count]
+                if url_path and os.path.exists(url_path):
+                    return url_path
         return None
 
+    async def _fill_one(self) -> bool:
+        """Thêm đúng 1 bài vào ready buffer. Trả True nếu thêm thành công."""
+        if len(self._ready_buffer) >= _READY_BUFFER_SIZE:
+            return False
+        path = await self._prepare_next_track()
+        if path:
+            self._ready_buffer.append(path)
+            log.info(f"[BackgroundMusic] Buffer sẵn: {len(self._ready_buffer)}/{_READY_BUFFER_SIZE}")
+            return True
+        return False
+
+    async def ensure_buffer(self, target: int = _READY_BUFFER_SIZE) -> None:
+        """Đảm bảo buffer có đủ `target` bài sẵn. Chạy tuần tự dưới lock
+        để tránh fill chồng. Gọi khi idle / sau pick / sau load_telegram."""
+        async with self._fill_lock:
+            while len(self._ready_buffer) < target and self._pool_size() > 0:
+                added = await self._fill_one()
+                if not added:
+                    break
+
+    def _kick_refill(self) -> None:
+        """Tạo task refill nền nếu chưa có task đang chạy."""
+        if self._fill_task and not self._fill_task.done():
+            return
+        if len(self._ready_buffer) >= _READY_BUFFER_SIZE:
+            return
+        if self._pool_size() == 0:
+            return
+        self._fill_task = asyncio.create_task(self.ensure_buffer())
+
     async def pick_random(self) -> Optional[str]:
-        """Lấy bài nhạc đã prefetch. Đợi task tải hoàn tất nếu chưa xong,
-        rồi convert (nếu cần) NGAY LÚC NÀY — lúc track trước đã phát xong,
-        không còn tranh CPU với audio real-time."""
-        result = None
-        prefetch_message_id = self._prefetch_message_id
-        if self._prefetch_task:
-            try:
-                result = await self._prefetch_task
-            except Exception as e:
-                log.warning(f"[BackgroundMusic] Prefetch task lỗi: {e}")
-            finally:
-                self._prefetch_task = None
-                self._prefetch_message_id = None
+        """Lấy 1 bài từ ready buffer (instant). Nếu buffer trống thì fill
+        đồng bộ 1 bài rồi trả. Sau khi lấy → kick refill nền để giữ buffer = 2.
 
-        if result:
-            kind, path = result
-            if kind == "ready" and path and os.path.exists(path):
+        Mục tiêu: khi đang phát nhạc/tin thì KHÔNG có download+convert nặng
+        chạy song song (refill chỉ chạy sau khi đã lấy bài và bắt đầu play)."""
+        # Ưu tiên lấy từ buffer sẵn
+        if self._ready_buffer:
+            path = self._ready_buffer.popleft()
+            self._kick_refill()
+            if path and os.path.exists(path):
                 return path
-            if kind == "raw" and path and os.path.exists(path) and prefetch_message_id is not None:
-                converted = await self._finish_convert(path, prefetch_message_id)
-                if converted:
-                    return converted
 
-        # Fallback nếu chưa từng gọi prefetch_next() (hoặc prefetch lỗi)
-        tg_count = len(self._tg_message_ids)
-        url_count = len(self._url_tracks)
-        pool_size = tg_count + url_count
-        if pool_size == 0:
-            return None
+        # Buffer trống → fill 1 bài đồng bộ (chỉ xảy ra lúc khởi động hoặc
+        # pool rất nhỏ / lỗi trước đó). Sau đó kick refill.
+        await self.ensure_buffer(target=1)
+        if self._ready_buffer:
+            path = self._ready_buffer.popleft()
+            self._kick_refill()
+            if path and os.path.exists(path):
+                return path
+        return None
 
-        idx = self._seq_index % pool_size
-        self._seq_index = (self._seq_index + 1) % pool_size
-
-        if idx < tg_count:
-            message_id = self._tg_message_ids[idx]
-            return await self._download_telegram_message(message_id)
-        return self._url_tracks[idx - tg_count]
+    # Giữ API cũ để tương thích (không dùng nữa, nhưng không phá caller cũ)
+    async def prefetch_next(self) -> Optional[str]:
+        """Deprecated: chuyển sang ensure_buffer / ready buffer.
+        Gọi ensure_buffer nền để không break nếu còn chỗ gọi cũ."""
+        self._kick_refill()
+        return None

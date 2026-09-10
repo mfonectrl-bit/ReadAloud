@@ -351,9 +351,8 @@ class NewsEngine:
             # Bắt đầu prefetch đoạn tiếp theo của tin
             self._kick_off_prefetch()
 
-            # KÍCH HOẠT PREFETCH NHẠC NỀN: Tải trước bài nhạc nền mới ngay khi đọc tin
-            if self.music:
-                asyncio.create_task(self.music.prefetch_next())
+            # KHÔNG prefetch nhạc nền lúc đang đọc tin (tránh tranh CPU → vấp + dồn tiếng).
+            # Buffer 2 bài sẵn được refill sau khi pick_random() lấy bài (xem background_music.py).
 
             await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
 
