@@ -29,10 +29,11 @@ import hashlib
 import os
 import tempfile
 import wave
-from typing import Callable, Optional
+from typing import Callable, Optional, Set, Dict
 
 from pytgcalls import PyTgCalls, filters as pytgcalls_filters
 from pytgcalls.types import MediaStream, GroupCallConfig
+from pytgcalls.types import GroupCallParticipant, UpdatedGroupCallParticipant
 
 import config
 from core.audio_convert import PYTGCALLS_RATE, PYTGCALLS_CHANNELS, convert_file_to_wav48k
@@ -49,6 +50,9 @@ _BGMUSIC_VOLUME_CACHE_DIR = "/tmp/bgmusic_cache"
 
 # Callback signature: async def on_stream_end(channel_id: int) -> None
 StreamEndCallback = Callable[[int], "asyncio.Future"]
+# Callback khi số listener thực (không tính userbot) thay đổi:
+# async def on_listeners_change(channel_id: int, has_listeners: bool) -> None
+ListenersChangeCallback = Callable[[int, bool], "asyncio.Future"]
 
 
 class VoiceManagerError(Exception):
@@ -61,7 +65,11 @@ class VoiceManager:
         self._app = PyTgCalls(telethon_client)
         self._active_files: dict[int, str] = {}   # channel_id -> temp file đang phát (để dọn dẹp)
         self._on_stream_end: Optional[StreamEndCallback] = None
+        self._on_listeners_change: Optional[ListenersChangeCallback] = None
         self._started = False
+        # channel_id -> set of real listener user_ids (không gồm userbot)
+        self._listeners: Dict[int, Set[int]] = {}
+        self._bot_user_id: Optional[int] = None
 
     async def _resolve_join_as(self, channel_id: int):
         """Resolve channel_id (int) → InputPeer để truyền vào GroupCallConfig.
@@ -77,50 +85,26 @@ class VoiceManager:
         không rõ nguyên nhân — giờ đã xác nhận đúng chỗ này)."""
         return await self._client.get_input_entity(channel_id)
 
-    async def get_listeners_count(self, channel_id: int) -> int:
-        """[v0.6.1] Kiểm tra chính xác số người nghe thực tế trong Voice Chat
-        bằng cách query trực tiếp thông tin Group Call tươi từ Telegram.
-        """
-        try:
-            from telethon.tl.functions.channels import GetFullChannelRequest
-            from telethon.tl.functions.phone import GetGroupCallRequest
-
-            # 1. Lấy thông tin channel để lấy InputGroupCall handle
-            peer = await self._client.get_input_entity(channel_id)
-            full_chat_res = await self._client(GetFullChannelRequest(peer))
-            call_handle = getattr(full_chat_res.full_chat, "call", None)
-
-            if not call_handle:
-                log.debug(f"[{channel_id}] Không tìm thấy Group Call active trên channel.")
-                return 1
-
-            # 2. Query trực tiếp phiên Group Call tươi từ Telegram MTProto
-            group_call_res = await self._client(GetGroupCallRequest(call=call_handle, limit=100))
-            call_data = group_call_res.call
-
-            # 3. Lấy tổng số listener trong call
-            total_participants = getattr(call_data, "participants_count", 0)
-            
-            # Nếu participants_count = 0 nhưng call vẫn mở, fallback kiểm tra độ dài mảng participants
-            if total_participants == 0 and hasattr(group_call_res, "participants"):
-                total_participants = len(group_call_res.participants)
-
-            # Trừ 1 cho chính Userbot đang tham gia phát
-            real_count = max(0, total_participants - 1)
-            
-            log.info(f"[{channel_id}] Số người nghe thực tế trong Call (đã trừ bot): {real_count}")
-            return real_count
-
-        except Exception as e:
-            log.debug(f"[{channel_id}] Lỗi đếm listener chi tiết ({e}) -> Mặc định giữ 1 để không ngắt stream.")
-            return 1
-
     def set_stream_end_callback(self, cb: StreamEndCallback) -> None:
         self._on_stream_end = cb
+
+    def set_listeners_change_callback(self, cb: ListenersChangeCallback) -> None:
+        self._on_listeners_change = cb
+
+    def has_listeners(self, channel_id: int) -> bool:
+        """True nếu có ít nhất 1 người nghe thật (không tính userbot)."""
+        return bool(self._listeners.get(channel_id))
 
     async def start(self) -> None:
         if self._started:
             return
+
+        try:
+            me = await self._client.get_me()
+            self._bot_user_id = me.id
+            log.info(f"[VoiceManager] Bot user_id = {self._bot_user_id}")
+        except Exception as e:
+            log.warning(f"[VoiceManager] Không lấy được bot user_id: {e}")
 
         @self._app.on_update(pytgcalls_filters.stream_end())
         async def _handle_stream_end(_client, update):
@@ -133,9 +117,43 @@ class VoiceManager:
                 except Exception as e:
                     log.error(f"[{channel_id}] Lỗi trong on_stream_end callback: {e}")
 
+        # Realtime participant join/leave (py-tgcalls 3.0)
+        @self._app.on_update(pytgcalls_filters.call_participant())
+        async def _handle_participant(_client, update: UpdatedGroupCallParticipant):
+            try:
+                channel_id = update.chat_id
+                participant = update.participant
+                uid = getattr(participant, "user_id", None)
+                if uid is None:
+                    return
+                # Bỏ qua chính userbot
+                if self._bot_user_id is not None and uid == self._bot_user_id:
+                    return
+
+                action = getattr(participant, "action", None)
+                listeners = self._listeners.setdefault(channel_id, set())
+                prev_has = bool(listeners)
+
+                if action == GroupCallParticipant.Action.JOINED or (
+                    action == GroupCallParticipant.Action.UPDATED and uid not in listeners
+                ):
+                    listeners.add(uid)
+                elif action in (GroupCallParticipant.Action.LEFT, GroupCallParticipant.Action.KICKED):
+                    listeners.discard(uid)
+
+                now_has = bool(listeners)
+                if now_has != prev_has and self._on_listeners_change:
+                    log.info(f"[{channel_id}] Listeners change: has_listeners={now_has} (count={len(listeners)})")
+                    try:
+                        await self._on_listeners_change(channel_id, now_has)
+                    except Exception as e:
+                        log.error(f"[{channel_id}] Lỗi listeners_change callback: {e}")
+            except Exception as e:
+                log.warning(f"[VoiceManager] Lỗi xử lý participant update: {e}")
+
         await self._app.start()
         self._started = True
-        log.info("[VoiceManager] PyTgCalls đã start.")
+        log.info("[VoiceManager] PyTgCalls đã start (kèm listener tracking).")
 
     def _cleanup_temp_file(self, channel_id: int) -> None:
         path = self._active_files.pop(channel_id, None)
