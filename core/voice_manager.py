@@ -33,6 +33,8 @@ from typing import Callable, Optional
 
 from pytgcalls import PyTgCalls, filters as pytgcalls_filters
 from pytgcalls.types import MediaStream, GroupCallConfig
+from telethon.tl.functions.phone import GetGroupCallParticipantsRequest
+from telethon.tl.types import InputGroupCall
 
 import config
 from core.audio_convert import PYTGCALLS_RATE, PYTGCALLS_CHANNELS, convert_file_to_wav48k
@@ -64,18 +66,52 @@ class VoiceManager:
         self._started = False
 
     async def _resolve_join_as(self, channel_id: int):
-        """Resolve channel_id (int) → InputPeer để truyền vào GroupCallConfig.
-        py-tgcalls 3.0.x KHÔNG chấp nhận raw int cho join_as — trace thật
-        qua source code pytgcalls (methods/stream/play.py): giá trị
-        `config.join_as` bị lưu THẲNG vào cache nội bộ
-        (`_cache_user_peer.put(chat_id, config.join_as)`), sau đó mỗi khi
-        có update MTProto mới tới, cache này được lấy lại và gọi
-        `.chat_id` trên đó (handle_mtproto_updates.py) — nếu giá trị lưu
-        là raw int (như code cũ `join_as=channel_id`) thay vì InputPeer
-        thật, sẽ crash đúng y hệt `AttributeError: 'int' object has no
-        attribute 'chat_id'` (bug đã gặp lặp lại nhiều lần deploy trước,
-        không rõ nguyên nhân — giờ đã xác nhận đúng chỗ này)."""
+        """Resolve channel_id (int) → InputPeer để truyền vào GroupCallConfig."""
         return await self._client.get_input_entity(channel_id)
+
+    async def get_listeners_count(self, channel_id: int) -> int:
+        """[v0.6.0] Kiểm tra số lượng người nghe THỰC SỰ trong Video/Voice Call,
+        loại trừ Userbot/Bot chính chủ. Trả về 0 nếu không có ai hoặc call chưa mở.
+        """
+        try:
+            peer = await self._client.get_input_entity(channel_id)
+            full_chat = await self._client.get_entity(peer)
+            call_info = getattr(full_chat, "call", None)
+
+            # Nếu không tìm thấy call_info từ entity, thử tìm từ đối tượng call của PyTgCalls
+            if not call_info and hasattr(self._app, "calls"):
+                active_call = getattr(self._app, "calls", {}).get(channel_id)
+                if active_call and hasattr(active_call, "full_chat"):
+                    call_info = getattr(active_call.full_chat, "call", None)
+
+            if not call_info:
+                log.debug(f"[{channel_id}] Không tìm thấy thông tin GroupCall active.")
+                return 0
+
+            input_call = InputGroupCall(id=call_info.id, access_hash=call_info.access_hash)
+
+            res = await self._client(GetGroupCallParticipantsRequest(
+                call=input_call,
+                ids=[],
+                sources=[],
+                offset="",
+                limit=100
+            ))
+
+            # Lọc chỉ đếm thành viên thực (không phải bot/userbot hiện tại, chưa thoát)
+            real_listeners = [
+                p for p in res.participants
+                if not getattr(p, "left", False) and not getattr(p, "is_self", False)
+            ]
+
+            count = len(real_listeners)
+            log.info(f"[{channel_id}] Số người nghe trong Call: {count}")
+            return count
+
+        except Exception as e:
+            log.warning(f"[{channel_id}] Không lấy được số lượng listener trong call: {e}")
+            # Mặc định trả về 1 nếu gặp lỗi API để tránh tự ngắt luồng ngoài ý muốn
+            return 1
 
     def set_stream_end_callback(self, cb: StreamEndCallback) -> None:
         self._on_stream_end = cb
@@ -109,34 +145,13 @@ class VoiceManager:
 
     async def play_pcm(self, channel_id: int, pcm_bytes: bytes,
                         join_as_channel: bool = True) -> None:
-        """Phát 1 đoạn PCM (đã convert 48kHz/16-bit/stereo) vào voice chat
-        của channel_id. Tự join voice chat nếu chưa join (yêu cầu account
-        đang là admin với quyền 'Manage Voice Chats' ở channel/group đó —
-        xem README.md phần cấp quyền).
-
-        join_as_channel=True: phát dưới danh nghĩa channel thay vì tài
-        khoản cá nhân — nên bật cho use-case channel (ẩn danh tính cá nhân
-        của account vận hành bot). Với group thường có thể để False.
-        """
-        # Ghi ra file tạm .wav (CÓ header chuẩn WAV) — KHÔNG ghi .raw thô.
-        #
-        # ⚠️ Lý do bắt buộc phải có header (đã verify thật, không đoán):
-        # pytgcalls tự dựng lệnh `ffmpeg -i <path> ... -f s16le -ar 48000
-        # -ac 2 ... pipe:1` — nhưng cờ định dạng đó chỉ áp cho OUTPUT, ffmpeg
-        # KHÔNG được báo trước INPUT là PCM thô định dạng gì. Với file .raw
-        # không header, ffmpeg phải tự đoán codec — test thật (dựng đúng
-        # lệnh ffmpeg này với 1 file .raw mẫu) cho thấy ffmpeg đoán NHẦM
-        # thành codec "adpcm_dtk" (audio Dreamcast, không liên quan), sample
-        # rate/kênh sai theo → ra toàn tiếng rè/vỡ, đúng y hệt triệu chứng
-        # thật. Dùng module `wave` (built-in, không thêm dependency) ghi
-        # header WAV chuẩn 48kHz/16-bit/stereo → ffmpeg nhận diện đúng
-        # 100% (đã verify: convert ra lại khớp byte-for-byte với PCM gốc).
-        self._cleanup_temp_file(channel_id)   # dọn file lượt trước nếu còn sót
+        """Phát 1 đoạn PCM (đã convert 48kHz/16-bit/stereo) vào voice chat của channel_id."""
+        self._cleanup_temp_file(channel_id)
         fd, path = tempfile.mkstemp(suffix=".wav", prefix=f"nv_{channel_id}_")
         os.close(fd)
         with wave.open(path, "wb") as wf:
             wf.setnchannels(PYTGCALLS_CHANNELS)
-            wf.setsampwidth(2)   # 16-bit = 2 byte/sample, khớp PYTGCALLS_SAMPLE_FMT "s16le"
+            wf.setsampwidth(2)   # 16-bit = 2 byte/sample
             wf.setframerate(PYTGCALLS_RATE)
             wf.writeframes(pcm_bytes)
         self._active_files[channel_id] = path
@@ -144,16 +159,11 @@ class VoiceManager:
         stream = MediaStream(path)
 
         try:
-            # [VERIFY] Chữ ký play()/join_as có thể khác theo version pytgcalls
-            # đã pin trong requirements.txt — nếu lỗi TypeError ở dòng này,
-            # đây là đúng chỗ cần sửa (xem docstring đầu file).
-            # py-tgcalls 3.0.x: join_as PHẢI là InputPeer thật, không phải raw
-            # int (xem _resolve_join_as() — nguyên nhân gốc bug chat_id cũ).
-            config = None
+            config_obj = None
             if join_as_channel:
                 join_as = await self._resolve_join_as(channel_id)
-                config = GroupCallConfig(join_as=join_as)
-            await self._app.play(channel_id, stream, config=config)
+                config_obj = GroupCallConfig(join_as=join_as)
+            await self._app.play(channel_id, stream, config=config_obj)
             log.info(f"[{channel_id}] Đang phát ({len(pcm_bytes)} bytes PCM).")
         except Exception as e:
             self._cleanup_temp_file(channel_id)
@@ -165,16 +175,7 @@ class VoiceManager:
             ) from e
 
     async def _get_volume_adjusted_file(self, file_path: str, volume: float) -> str:
-        """[v0.5.6] Trả về đường dẫn file ĐÃ áp volume bằng ffmpeg subprocess
-        thật (không phụ thuộc pytgcalls xử lý ffmpeg_parameters đúng hay
-        không — xem docstring play_file()). Cache theo (đường dẫn gốc +
-        volume) để không phải chạy lại ffmpeg mỗi lần phát cùng 1 bài với
-        cùng 1 mức volume — chỉ tốn 1 lần ffmpeg cho lần phát đầu của mỗi
-        bài, các lần lặp lại (round-robin quay vòng) dùng thẳng file cache.
-
-        volume=1.0 (không giảm âm lượng): trả nguyên file gốc, không cần
-        chạy ffmpeg tốn thời gian vô ích.
-        """
+        """Trả về đường dẫn file ĐÃ áp volume bằng ffmpeg subprocess."""
         if volume is None or volume == 1.0:
             return file_path
         try:
@@ -186,80 +187,43 @@ class VoiceManager:
             ok = await convert_file_to_wav48k(file_path, out_path, volume=volume)
             if ok and os.path.exists(out_path):
                 return out_path
-            log.warning(f"Áp volume={volume} cho '{file_path}' thất bại — "
-                        f"phát tạm bằng âm lượng gốc (100%) để không chặn luồng phát.")
+            log.warning(f"Áp volume={volume} cho '{file_path}' thất bại — phát tạm bằng âm lượng gốc.")
             return file_path
         except Exception as e:
             log.warning(f"Lỗi áp volume cho '{file_path}': {e} — phát tạm bằng âm lượng gốc.")
             return file_path
 
     async def play_file(self, channel_id: int, file_path: str,
-                            join_as_channel: bool = True,
-                            volume: float = None) -> None:
-            """Phát trực tiếp 1 file audio ĐÃ CÓ SẴN TRÊN ĐĨA (mp3/wav/...) —
-            KHÁC với play_pcm(): file này vốn đã có header đúng chuẩn, ffmpeg
-            tự nhận diện được, không cần tự ghi file .wav tạm như play_pcm().
-            Dùng cho nhạc nền/quảng cáo — xem core/background_music.py. File
-            này KHÔNG bị xoá sau khi phát xong (khác file tạm của play_pcm())
-            vì đây là file nguồn cố định/cache, có thể dùng lại nhiều lần.
+                        join_as_channel: bool = True,
+                        volume: float = None) -> None:
+        """Phát trực tiếp 1 file audio ĐÃ CÓ SẴN TRÊN ĐĨA (mp3/wav/...)."""
+        if volume is None:
+            volume = config.BGMUSIC_VOLUME
 
-            volume: Hệ số âm lượng (0.40 = 40% âm lượng gốc). Mặc định lấy
-            từ config.BGMUSIC_VOLUME (biến env BGMUSIC_VOLUME trên Railway) —
-            đổi biến env này có hiệu lực từ lần khởi động (deploy/restart)
-            tiếp theo (cache volume-adjusted bị dọn sạch mỗi lần start, xem
-            _BGMUSIC_VOLUME_CACHE_DIR).
+        play_path = await self._get_volume_adjusted_file(file_path, volume)
+        stream = MediaStream(play_path)
 
-            [v0.5.6] ĐÃ BỎ cách truyền `ffmpeg_parameters="-filter:a volume=..."`
-            thẳng cho MediaStream — không verify được (không có network trong
-            sandbox lúc sửa) là pytgcalls 3.0.0rc3 có thực sự áp dụng tham số
-            này hay không, và đây khớp với hiện tượng bro báo: đổi
-            BGMUSIC_VOLUME nhưng tiếng vẫn to y như cũ. Giờ TỰ chạy ffmpeg
-            subprocess áp volume trực tiếp ra 1 file cache riêng (dùng lại
-            đúng hàm convert_file_to_wav48k() ở core/audio_convert.py — hàm
-            này ĐÃ verify chạy đúng, xem CHANGELOG [0.5.4]), rồi phát file đã
-            áp volume đó — không phụ thuộc thư viện pytgcalls xử lý đúng hay
-            không nữa.
-            """
-            if volume is None:
-                volume = config.BGMUSIC_VOLUME
-
-            play_path = await self._get_volume_adjusted_file(file_path, volume)
-            stream = MediaStream(play_path)
-
-            try:
-                # py-tgcalls 3.0.x: join_as PHẢI là InputPeer thật, không phải
-                # raw int (xem _resolve_join_as() — nguyên nhân gốc bug chat_id cũ).
-                cfg = None
-                if join_as_channel:
-                    join_as = await self._resolve_join_as(channel_id)
-                    cfg = GroupCallConfig(join_as=join_as)
-                await self._app.play(channel_id, stream, config=cfg)
-                log.info(f"[{channel_id}] Đang phát file nhạc nền: {os.path.basename(file_path)} (volume: {int(volume * 100)}%)")
-            except Exception as e:
-                raise VoiceManagerError(
-                    f"Không phát được file nhạc nền '{file_path}' vào channel {channel_id}: {e}"
-                ) from e
+        try:
+            cfg = None
+            if join_as_channel:
+                join_as = await self._resolve_join_as(channel_id)
+                cfg = GroupCallConfig(join_as=join_as)
+            await self._app.play(channel_id, stream, config=cfg)
+            log.info(f"[{channel_id}] Đang phát file nhạc nền: {os.path.basename(file_path)} (volume: {int(volume * 100)}%)")
+        except Exception as e:
+            raise VoiceManagerError(
+                f"Không phát được file nhạc nền '{file_path}' vào channel {channel_id}: {e}"
+            ) from e
 
     async def join_silent(self, channel_id: int, seconds: float = 3.0,
                            join_as_channel: bool = True) -> None:
-        """Chủ động JOIN voice chat NGAY bằng 1 đoạn PCM im lặng ngắn, KHÔNG
-        cần đợi có tin thật để đọc. Dùng lúc restore sau restart khi
-        playback đang "playing" nhưng hàng đợi đang rỗng (xem
-        channel_manager.restore_from_state) — nếu không có bước này,
-        "Phát trực tiếp" phía Telegram chỉ bật lên khi có tin MỚI tới kích
-        hoạt play_pcm() lần đầu, có thể rất lâu sau khi deploy xong, dù
-        kênh thực chất đang ở trạng thái "đang on air" (playback=playing).
-
-        Đoạn im lặng ngắn (mặc định 3s) là đủ để trigger join — sau khi
-        phát hết, on_stream_end tự nhiên fire, NewsEngine thấy hàng đợi
-        rỗng thì chỉ log + chờ (hành vi bình thường, không tự leave call)."""
+        """Chủ động JOIN voice chat NGAY bằng 1 đoạn PCM im lặng ngắn."""
         num_samples = int(PYTGCALLS_RATE * seconds)
         silence_pcm = b"\x00\x00" * (num_samples * PYTGCALLS_CHANNELS)
         await self.play_pcm(channel_id, silence_pcm, join_as_channel=join_as_channel)
 
     async def stop(self, channel_id: int) -> None:
-        """Dừng phát + rời voice chat của channel_id (không ảnh hưởng các
-        channel_id khác đang phát song song)."""
+        """Dừng phát + rời voice chat của channel_id."""
         self._cleanup_temp_file(channel_id)
         try:
             await self._app.leave_call(channel_id)

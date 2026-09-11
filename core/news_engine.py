@@ -1,15 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-core/news_engine.py — Bộ não điều phối việc đọc tin cho 1 kênh:
-  - Nhận tin nhắn mới từ chính channel/group đã /attach (đẩy vào từ
-    telethon_bot.py mỗi khi có NewMessage), KHÔNG tự đi lấy dữ liệu ở đâu
-    cả — hoàn toàn bị động, đẩy vào hàng đợi (state_store).
-  - 2 chế độ:
-      "sequential": tự động đọc lần lượt hết hàng đợi, hết bài tự chuyển
-                    bài kế (trigger qua VoiceManager.on_stream_end).
-      "pick":       không tự chuyển bài — chỉ đọc đúng bài admin chọn qua
-                    nút bấm, đọc xong thì dừng và chờ chọn tiếp.
-  - Mỗi channel_id có 1 NewsEngine riêng, chạy độc lập.
+core/news_engine.py — Bộ nào điều phối việc đọc tin cho 1 kênh
+  - Bổ sung logic tự dừng toàn bộ process ngầm khi không có người nghe (ngoại trừ userbot)
+  - Tự động khôi phục lại luồng phát khi có ít nhất 1 người tham gia voice call.
 """
 import asyncio
 import re
@@ -27,9 +20,7 @@ from logger import get_logger
 
 log = get_logger("news_engine")
 
-# GM3.1: / GM2.5: ... — mã version model dịch, không đọc thành tiếng.
 _GM_TAG_RE = re.compile(r"\bGM\d+(?:\.\d+)*\s*:\s*", re.IGNORECASE)
-# URL / t.me link → nói ngắn, không đánh vần link.
 _URL_RE = re.compile(r"https?://\S+|www\.\S+|t\.me/\S+", re.IGNORECASE)
 _MULTI_LINK_PHRASE = re.compile(r"(?:Xem link ở bản tin[\s.,;:]*){2,}", re.IGNORECASE)
 
@@ -76,9 +67,61 @@ class NewsEngine:
         self._notify = notify_cb or (lambda text: asyncio.sleep(0))
         self._refresh_panel = panel_refresh_cb or (lambda cid: asyncio.sleep(0))
 
+        # Core Task kiểm tra định kỳ số lượng listener trong call
+        self._call_monitor_task: Optional[asyncio.Task] = None
+        self._is_paused_due_to_no_listeners = False
+        self._start_call_monitor()
+
     @property
     def is_playing_music(self) -> bool:
         return self._playing_music
+
+    # ── Task ngầm giám sát người tham gia Video Call ────────────────────
+    def _start_call_monitor(self):
+        if not self._call_monitor_task or self._call_monitor_task.done():
+            self._call_monitor_task = asyncio.create_task(self._monitor_listeners_loop())
+
+    async def _has_active_listeners(self) -> bool:
+        """Kiểm tra ngoài Userbot/Bot có ít nhất 1 listener thực sự trong call không."""
+        try:
+            if hasattr(self.voice, "get_listeners_count"):
+                listeners = await self.voice.get_listeners_count(self.channel_id)
+                return listeners > 0
+        except Exception as e:
+            log.warning(f"[{self.channel_id}] Lỗi khi kiểm tra listeners count: {e}")
+        # Mặc định cho phép chạy nếu chưa implement hoặc gọi bị lỗi
+        return True
+
+    async def _monitor_listeners_loop(self):
+        """Loop định kỳ kiểm tra trạng thái video call mỗi 5 giây."""
+        while True:
+            try:
+                await asyncio.sleep(5)
+                has_listeners = await self._has_active_listeners()
+
+                if not has_listeners and not self._is_paused_due_to_no_listeners:
+                    playback = await self.state.get_playback()
+                    if playback == "playing":
+                        log.info(f"[{self.channel_id}] Không có người nghe trong call. Tạm dừng toàn bộ tiến trình...")
+                        self._is_paused_due_to_no_listeners = True
+                        self._cancel_chunk_prefetch()
+                        self._playing_music = False
+                        await self.voice.stop(self.channel_id)
+                        await self._notify("⏸ Không có người nghe trong Video Call. Tạm dừng phát ngầm...")
+
+                elif has_listeners and self._is_paused_due_to_no_listeners:
+                    log.info(f"[{self.channel_id}] Phát hiện người tham gia call! Khôi phục tiến trình phát...")
+                    self._is_paused_due_to_no_listeners = False
+                    await self._notify("▶️ Có người tham gia Video Call! Đang tiếp tục đọc tin...")
+                    playback = await self.state.get_playback()
+                    if playback == "playing":
+                        await self.play_next_sequential()
+
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                log.error(f"[{self.channel_id}] Error in call monitor loop: {e}")
+                await asyncio.sleep(5)
 
     # ── Nhận tin nhắn mới từ channel/group đã attach ────────────────────
     async def handle_new_message(self, guid: str, text: str) -> int:
@@ -87,6 +130,12 @@ class NewsEngine:
         if not added:
             return 0
         log.info(f"[{self.channel_id}] +1 tin mới vào hàng đợi.")
+
+        # Nếu đang tạm dừng do không có người nghe thì dừng lại, chỉ lưu vào queue
+        if self._is_paused_due_to_no_listeners:
+            log.info(f"[{self.channel_id}] Hiện chưa có người nghe — chỉ xếp hàng tin mới.")
+            return added
+
         mode = await self.state.get_mode()
         playback = await self.state.get_playback()
         if mode != MODE_SEQUENTIAL or playback != "playing":
@@ -105,7 +154,6 @@ class NewsEngine:
                 log.info(f"[{self.channel_id}] Tin mới về khi đang phát nhạc nền — ngắt nhạc, báo chime và đọc tin.")
                 self._playing_music = False
             
-            # Luôn gọi ngắt nhạc/báo chime và đọc tin bất kể nhạc nền có đang bật hay không
             await self._interrupt_music_and_speak()
         except Exception as e:
             log.error(f"[{self.channel_id}] Lỗi bắt đầu đọc sau tin mới: {e}")
@@ -135,6 +183,9 @@ class NewsEngine:
         self._prefetch_task = None
 
     def _kick_off_prefetch(self) -> None:
+        # Nếu đang không có người nghe thì không prefetch TTS gây tốn tài nguyên
+        if self._is_paused_due_to_no_listeners:
+            return
         if self._chunk_queue:
             next_text = self._chunk_queue[0]
             self._prefetch_task = asyncio.create_task(
@@ -192,6 +243,10 @@ class NewsEngine:
 
     # ── Phát 1 tin cụ thể ──────────────────────────────────────────────
     async def _speak_item(self, item: dict) -> None:
+        if self._is_paused_due_to_no_listeners:
+            log.info(f"[{self.channel_id}] Không có người nghe, bỏ qua lệnh speak_item.")
+            return
+
         self._playing_music = False
         self._cancel_chunk_prefetch()
         prepared = await self._prepare_item_audio(item)
@@ -208,13 +263,9 @@ class NewsEngine:
         await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
 
     async def _interrupt_music_and_speak(self) -> None:
-        """Quy trình phát tiếng chime báo tin độc lập:
-        1. Tạm dừng nhạc nền nếu đang phát.
-        2. Luôn phát tiếng chime (stinger 3 nốt) báo hiệu có tin mới.
-        3. Chạy TTS chuẩn bị bài đọc.
-        4. Phát bài đọc.
-        """
-        # 1. Tạm dừng nhạc nền (nếu đang chạy)
+        if self._is_paused_due_to_no_listeners:
+            return
+
         if self._playing_music:
             try:
                 await self.voice.pause(self.channel_id)
@@ -231,7 +282,6 @@ class NewsEngine:
             await self.play_next_sequential()
             return
 
-        # 2. PHÁT TIẾNG CHIME BÁO HỆU (Độc lập với trạng thái nhạc nền)
         self._ignore_stream_ends += 1
         self._playing_chime = True
         try:
@@ -241,7 +291,6 @@ class NewsEngine:
         finally:
             self._playing_chime = False
 
-        # 3. Chuẩn bị TTS audio tin tức
         try:
             prepared = await self._prepare_item_audio(item)
         except (TTSError, VoiceManagerError, AudioConvertError, OSError) as e:
@@ -250,16 +299,13 @@ class NewsEngine:
 
         if not prepared:
             log.warning(f"[{self.channel_id}] Tin lỗi TTS, thử chuyển tin tiếp theo hoặc bật lại nhạc nền...")
-            # Thử đọc tin tiếp theo trong queue
             ok = await self.play_next_sequential()
-            # Nếu queue đã hết tin hoặc không thể đọc tin tiếp theo, chủ động phát lại nhạc nền
             if not ok and not self._playing_music:
                 await self._play_background_music()
             return
 
         pcm_48k, chunks_rest, voice, accent, speed = prepared
 
-        # 4. Bắt đầu đọc tin
         self._chunk_queue = chunks_rest
         self._chunk_voice, self._chunk_accent, self._chunk_speed = voice, accent, speed
         self._kick_off_prefetch()
@@ -271,7 +317,6 @@ class NewsEngine:
             await self.state.set_now_playing(None)
 
     async def _play_transition_chime(self) -> None:
-        """Phát tiếng ping-pong 3 nốt ngắn báo hiệu tin mới."""
         owned = not self._playing_chime
         if owned:
             self._playing_chime = True
@@ -279,7 +324,7 @@ class NewsEngine:
             chime_pcm = generate_news_stinger_pcm()
             await asyncio.sleep(0.1)
             await self.voice.play_pcm(self.channel_id, chime_pcm, join_as_channel=True)
-            await asyncio.sleep(0.75)   # Phát đủ thời lượng 3 nốt stinger (~0.7s)
+            await asyncio.sleep(0.75)
         except Exception as e:
             log.warning(f"[{self.channel_id}] Không phát được tiếng chime báo tin: {e}")
         finally:
@@ -287,6 +332,8 @@ class NewsEngine:
                 self._playing_chime = False
 
     async def _play_background_music(self) -> bool:
+        if self._is_paused_due_to_no_listeners:
+            return False
         if not self.music:
             return False
         if await self.state.get_music_muted():
@@ -344,6 +391,10 @@ class NewsEngine:
         return first
 
     async def play_next_sequential(self) -> bool:
+        if self._is_paused_due_to_no_listeners:
+            log.info(f"[{self.channel_id}] Bỏ qua play_next_sequential vì chưa có người nghe.")
+            return False
+
         item = await self._pop_coalesced_from_queue()
         if not item:
             await self.state.set_now_playing(None)
@@ -392,7 +443,7 @@ class NewsEngine:
         if self._ignore_stream_ends > 0:
             self._ignore_stream_ends -= 1
             return
-        if self._advancing:
+        if self._advancing or self._is_paused_due_to_no_listeners:
             return
 
         if self._chunk_queue:
@@ -462,7 +513,6 @@ class NewsEngine:
                 else:
                     await self._play_background_music()
             else:
-                # Đọc xong tin -> Delay 0.2s trước khi chuyển bài tiếp theo / bật lại nhạc
                 await asyncio.sleep(0.2)
                 ok = await self.play_next_sequential()
                 if not ok and (await self.state.queue_len() > 0):
@@ -479,6 +529,7 @@ class NewsEngine:
             self._advancing = False
 
     async def cmd_play(self) -> str:
+        self._is_paused_due_to_no_listeners = False
         mode = await self.state.get_mode()
         await self.state.set_playback("playing")
         if mode == MODE_SEQUENTIAL:
@@ -497,6 +548,7 @@ class NewsEngine:
         return "🔇 Đã tắt nhạc nền (sẽ không phát nhạc chờ) — tin tức vẫn đọc bình thường."
 
     async def cmd_resume(self) -> str:
+        self._is_paused_due_to_no_listeners = False
         playback = await self.state.get_playback()
         if playback != "playing":
             return await self.cmd_play()
@@ -520,6 +572,8 @@ class NewsEngine:
         return "⏭ Đã dừng bài hiện tại — dùng /list để chọn bài khác."
 
     async def cmd_stop(self) -> str:
+        if self._call_monitor_task and not self._call_monitor_task.done():
+            self._call_monitor_task.cancel()
         self._cancel_chunk_prefetch()
         self._playing_music = False
         await self.state.set_playback("idle")
@@ -535,6 +589,7 @@ class NewsEngine:
         return f"✅ Đã đổi chế độ: {label}."
 
     async def cmd_reconnect(self) -> str:
+        self._is_paused_due_to_no_listeners = False
         if self.is_playing_music:
             return "🎵 Đang phát nhạc nền rồi — không cần bật lại."
         now_playing = await self.state.get_now_playing()
@@ -560,7 +615,9 @@ class NewsEngine:
             f"Trạng thái: {playback}",
             f"Hàng đợi: {qlen} tin chưa đọc",
         ]
-        if self._playing_music:
+        if self._is_paused_due_to_no_listeners:
+            lines.append("⏸ Tạm dừng do không có ai trong Video Call.")
+        elif self._playing_music:
             lines.append("🎵 Đang phát nhạc nền chờ tin mới.")
         elif now_playing:
             lines.append(f"Đang đọc: {now_playing.get('text', '')[:80]}")
