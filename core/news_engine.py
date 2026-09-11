@@ -245,14 +245,16 @@ class NewsEngine:
         try:
             prepared = await self._prepare_item_audio(item)
         except (TTSError, VoiceManagerError, AudioConvertError, OSError) as e:
-            log.error(f"[{self.channel_id}] Lỗi chuẩn bị tin: {e}")
+            log.error(f"[{self.channel_id}] Lỗi chuẩn bị tin '{item.get('guid')}': {e}")
             prepared = None
 
         if not prepared:
-            try:
-                await self.play_next_sequential()
-            except Exception as e:
-                log.error(f"[{self.channel_id}] Lỗi đọc tin kế sau khi tin trước lỗi: {e}")
+            log.warning(f"[{self.channel_id}] Tin lỗi TTS, thử chuyển tin tiếp theo hoặc bật lại nhạc nền...")
+            # Thử đọc tin tiếp theo trong queue
+            ok = await self.play_next_sequential()
+            # Nếu queue đã hết tin hoặc không thể đọc tin tiếp theo, chủ động phát lại nhạc nền
+            if not ok and not self._playing_music:
+                await self._play_background_music()
             return
 
         pcm_48k, chunks_rest, voice, accent, speed = prepared
