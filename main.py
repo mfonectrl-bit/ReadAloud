@@ -31,6 +31,20 @@ log = get_logger("main")
 STARTUP_DELAY_SECONDS = float(os.environ.get("STARTUP_DELAY_SECONDS", "8"))
 
 
+def _custom_asyncio_exception_handler(loop, context):
+    """Bỏ qua các log rác Cảnh báo từ asyncio do Telethon/PyTgCalls tạo ra khi ngắt kết nối."""
+    msg = context.get("message", "")
+    exception = context.get("exception")
+
+    # Lọc bỏ warning 'Task was destroyed but it is pending' và 'aclose()'
+    if "Task was destroyed but it is pending" in msg or "aclose()" in msg:
+        return
+    if isinstance(exception, RuntimeError) and "aclose()" in str(exception):
+        return
+
+    loop.default_exception_handler(context)
+
+
 async def _login_with_retry(start_coro_factory, label: str) -> None:
     """Gọi start_coro_factory() (vd client.start / bot_client.start) — tự
     retry với backoff tăng dần nếu gặp lỗi TẠM THỜI phía Telegram, thay vì
@@ -99,9 +113,26 @@ async def _disconnect_clients(*clients) -> None:
             log.warning(f"[Telethon] Lỗi khi disconnect: {e}")
 
 
+async def _cleanup_pending_tasks():
+    """Cancel và chờ dọn dẹp toàn bộ asyncio pending tasks còn dở dang trước khi đóng loop."""
+    current_task = asyncio.current_task()
+    tasks = [t for t in asyncio.all_tasks() if t is not current_task and not t.done()]
+    if not tasks:
+        return
+
+    log.info(f"[Shutdown] Đang dọn dẹp {len(tasks)} pending tasks...")
+    for task in tasks:
+        task.cancel()
+
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def async_main() -> None:
     if not _check_config():
         sys.exit(1)
+
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(_custom_asyncio_exception_handler)
 
     # Đợi instance cũ chết hẳn (Railway gửi SIGTERM rồi mới start container mới;
     # nếu connect quá sớm → 2 IP cùng session → AuthKeyDuplicated).
@@ -124,7 +155,6 @@ async def async_main() -> None:
         config.TELEGRAM_API_HASH,
     )
 
-    loop = asyncio.get_running_loop()
     stop_event = asyncio.Event()
 
     def _on_signal(sig_name: str):
@@ -199,13 +229,24 @@ async def async_main() -> None:
     finally:
         # Quan trọng: disconnect TRƯỚC khi process chết — giải phóng session
         # phía Telegram để deploy lần sau không đụng 2 IP.
-        log.info("[Shutdown] Disconnect Telethon clients...")
+        log.info("[Shutdown] Disconnect Telethon clients & VoiceManager...")
+        if voice:
+            try:
+                if hasattr(voice, "stop_all"):
+                    await voice.stop_all()
+            except Exception as e:
+                log.warning(f"Lỗi dừng VoiceManager: {e}")
+
         await _disconnect_clients(client, bot_client)
+
         if store:
             try:
                 await store.close()
             except Exception as e:
                 log.warning(f"Lỗi đóng StateStore: {e}")
+
+        # Cancel và dọn dẹp sạch toàn bộ tasks ngầm của Telethon/PyTgCalls
+        await _cleanup_pending_tasks()
         log.info("[Shutdown] Xong.")
 
 
