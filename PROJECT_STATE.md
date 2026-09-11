@@ -1,7 +1,19 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-11
-**Current version:** v0.6.1 — Fix trùng Gemini API key khi nhiều kênh
+**Current version:** v0.6.2 — Fix "Task was destroyed but it is pending"
+lúc khởi động, phát hiện qua log Railway thật ngay sau khi deploy
+v0.6.1. Nguyên nhân: `core/background_music.py` `load_telegram_source()`
+tạo task fill-buffer bằng `asyncio.create_task()` mà không giữ
+reference → bị garbage-collect giữa chừng khi đang tải nhạc Telegram
+qua FastTelethon (kéo theo các connection con bị hủy giữa chừng, log
+báo `RuntimeError: aclose(): asynchronous generator is already
+running`). Fix: đổi sang gọi `self._kick_refill()` (cơ chế có sẵn, giữ
+reference vào `self._fill_task`). Đã verify bằng đọc code + đối chiếu
+đúng với log lỗi bro gửi. 🔴 CHƯA có log Railway thật SAU khi deploy
+bản này — cần bro xác nhận hết hẳn. Xem CHANGELOG [0.6.2].
+
+**Trước đó (v0.6.1):** — Fix trùng Gemini API key khi nhiều kênh
 đọc tin song song. Trước bản này, mọi kênh dùng chung 1 `GeminiTTS`
 instance với `itertools.cycle` xoay vòng key — không biết key nào đang
 in-flight, nên nhiều kênh gọi TTS gần như đồng thời có thể bị phát

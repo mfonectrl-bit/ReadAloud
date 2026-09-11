@@ -2,6 +2,11 @@
 
 ## Rà soát 2026-09-11
 
+- [ ] 🔴 Deploy v0.6.2, xác nhận hết hẳn lỗi "Task was destroyed but it
+      is pending" / `RuntimeError: aclose()...` lúc khởi động (fix
+      `load_telegram_source()` giữ reference task fill-buffer qua
+      `_kick_refill()` — xem CHANGELOG [0.6.2]). Phát hiện từ log Railway
+      thật bro gửi, chưa có log SAU khi deploy bản fix.
 - [ ] 🔴 Deploy v0.6.1, gắn thêm vài kênh cùng lúc (≥3), xác nhận không
       còn bị 429 dồn dập do trùng key giữa các kênh nữa (fix `_KeyPool`
       né key đang busy — xem CHANGELOG [0.6.1]). Chưa có log Railway thật

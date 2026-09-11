@@ -129,7 +129,7 @@ class BackgroundMusicLibrary:
         if not self._client or not config.BGMUSIC_TELEGRAM_CHANNEL:
             # Vẫn có thể fill từ URL
             if self._url_tracks:
-                asyncio.create_task(self.ensure_buffer())
+                self._kick_refill()
             return
         try:
             entity = await self._client.get_entity(config.BGMUSIC_TELEGRAM_CHANNEL)
@@ -157,7 +157,7 @@ class BackgroundMusicLibrary:
         log.info(f"[BackgroundMusic] Quét kênh nhạc '{config.BGMUSIC_TELEGRAM_CHANNEL}': "
                  f"tìm thấy {len(ids)} file audio (trong {_TELEGRAM_SCAN_LIMIT} tin gần nhất).")
         # Kick fill sẵn 2 bài (chạy nền, không block startup)
-        asyncio.create_task(self.ensure_buffer())
+        self._kick_refill()
 
     async def _download_telegram_message(self, message_id: int) -> Optional[str]:
         """Tải + convert ĐẦY ĐỦ. Dùng cho fill buffer."""

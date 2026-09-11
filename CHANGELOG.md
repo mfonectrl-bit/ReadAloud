@@ -2,6 +2,60 @@
 
 ---
 
+## [0.6.2] — 2026-09-11 — Fix "Task was destroyed but it is pending" lúc khởi động (background music)
+
+### Bối cảnh
+Bro gửi log Railway thật ngay sau khi deploy v0.6.1. ~10s sau khi kênh
+được restore, log phun ra 1 loạt lỗi:
+```
+Task was destroyed but it is pending!
+task: <Task pending name='Task-20' coro=<BackgroundMusicLibrary.ensure_buffer() ...
+      wait_for=<Task pending name='Task-55' coro=<DownloadSender.next() ...FastTelethon.py:87>>>
+...
+RuntimeError: aclose(): asynchronous generator is already running
+```
+kèm nhiều task `Connection._recv_loop`/`MTProtoSender._send_loop`/`_recv_loop`
+(các kết nối con FastTelethon mở song song để tải nhạc) cũng bị hủy theo.
+Lần này app tự hồi được (~7s sau vẫn convert xong nhạc, phát bình thường
+suốt phần log còn lại) nhưng lượt tải đầu bị hủy giữa chừng — lãng phí
+kết nối/băng thông, trên Railway free tier (CPU/network hạn chế) có thể
+góp phần vào tình trạng chập chờn lúc khởi động.
+
+### Nguyên nhân (verify bằng đọc code, khớp code với log)
+`core/background_music.py`, hàm `load_telegram_source()` — 2 chỗ gọi
+`asyncio.create_task(self.ensure_buffer())` **không giữ reference** (kết
+quả `create_task()` bị bỏ, không gán vào biến nào). Đây là bẫy kinh điển
+của `asyncio`: task không có gì giữ tham chiếu có thể bị garbage-collect
+**giữa chừng khi đang chạy** → đúng là nguồn gốc log "Task was destroyed
+but it is pending!". Task-20 trong log chính là task tạo lúc
+`main.py` gọi `await music.load_telegram_source()` khi khởi động, đang
+tải nhạc Telegram qua FastTelethon thì bị GC hủy giữa chừng.
+
+So sánh: `_kick_refill()` (đã có sẵn trong cùng file, dùng cho
+`pick_random()`) làm ĐÚNG — gán kết quả vào `self._fill_task` nên không
+bị GC, và log không hề thấy lỗi này ở các lượt refill sau. Chỉ 2 chỗ
+trong `load_telegram_source()` là thiếu.
+
+### Fix
+`core/background_music.py` — thay cả 2 chỗ
+`asyncio.create_task(self.ensure_buffer())` bằng `self._kick_refill()`
+(tái dùng cơ chế đã có sẵn, giữ reference vào `self._fill_task` + tự
+tránh tạo chồng task nếu đã có task đang chạy). Không đổi gì khác.
+
+### Verify
+✅ `py_compile` qua. ✅ Grep xác nhận trong file chỉ còn đúng 1 chỗ gọi
+`asyncio.create_task()` thật sự (bên trong `_kick_refill()`, có giữ
+reference) — 2 chỗ ở `load_telegram_source()` đã chuyển hết sang gọi
+`self._kick_refill()`. ✅ Đối chiếu logic: lúc khởi động `self._fill_task`
+đang là `None` (khởi tạo ở `__init__`) nên `_kick_refill()` vẫn tạo và
+chạy task như cũ, chỉ khác là có giữ reference — không đổi hành vi nào
+khác ngoài việc fix GC.
+
+🔴 CHƯA có log Railway thật sau khi deploy bản này — cần bro xác nhận
+hết hẳn lỗi "Task was destroyed" lúc khởi động.
+
+---
+
 ## [0.6.1] — 2026-09-11 — Fix trùng Gemini API key khi nhiều kênh gọi TTS đồng thời
 
 ### Bối cảnh
