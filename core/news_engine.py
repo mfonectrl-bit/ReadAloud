@@ -523,6 +523,7 @@ class NewsEngine:
             # QUAN TRỌNG: Không bị return đứt đoạn bởi _advancing ở đây nữa
             await self._on_stream_end_locked()
 
+
     async def _on_stream_end_locked(self) -> None:
         if self._ignore_stream_ends > 0:
             self._ignore_stream_ends -= 1
@@ -612,6 +613,8 @@ class NewsEngine:
                 else:
                     await self._play_background_music()
             else:
+                # Đọc xong tin -> Delay 0.2s trước khi chuyển bài tiếp theo / bật lại nhạc
+                await asyncio.sleep(0.2)
                 ok = await self.play_next_sequential()
                 if not ok and (await self.state.queue_len() > 0):
                     log.info(f"[{self.channel_id}] Tin trước lỗi — thử tin kế trong queue.")
