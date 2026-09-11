@@ -104,13 +104,9 @@ class NewsEngine:
             if self._playing_music:
                 log.info(f"[{self.channel_id}] Tin mới về khi đang phát nhạc nền — ngắt nhạc, báo chime và đọc tin.")
                 self._playing_music = False
-                await self._interrupt_music_and_speak()
-            else:
-                # Ngay cả khi không phát nhạc (hoặc nhạc nền bị Pause/Muted),
-                # vẫn phát chime báo hiệu trước khi đọc tin mới
-                await self._interrupt_music_and_speak()
-            else:
-                await self.play_next_sequential()
+            
+            # Luôn gọi ngắt nhạc/báo chime và đọc tin bất kể nhạc nền có đang bật hay không
+            await self._interrupt_music_and_speak()
         except Exception as e:
             log.error(f"[{self.channel_id}] Lỗi bắt đầu đọc sau tin mới: {e}")
         finally:
