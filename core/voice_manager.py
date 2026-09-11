@@ -69,23 +69,23 @@ class VoiceManager:
 
     async def get_listeners_count(self, channel_id: int) -> int:
         """[v0.6.0] Kiểm tra số lượng người nghe THỰC SỰ trong Video/Voice Call,
-        loại trừ Userbot/Bot chính chủ. Trả về 0 nếu không có ai hoặc call chưa mở.
+        loại trừ Userbot/Bot chính chủ. Trả về 0 nếu xác định chính xác call trống.
         """
         try:
-            # 1. Lấy thông tin Call từ FullChannel
+            from telethon.tl.functions.phone import GetGroupCallParticipantsRequest
             from telethon.tl.functions.channels import GetFullChannelRequest
-            
+            from telethon.tl.types import InputGroupCall
+
+            # 1. Resolve entity & full channel
             peer = await self._client.get_input_entity(channel_id)
-            full_chat_obj = await self._client(GetFullChannelRequest(peer))
-            call_info = getattr(full_chat_obj.full_chat, "call", None)
+            full_chat_res = await self._client(GetFullChannelRequest(peer))
+            
+            call_info = getattr(full_chat_res.full_chat, "call", None)
 
             if not call_info:
-                log.debug(f"[{channel_id}] Không tìm thấy thông tin GroupCall active.")
-                return 0
-
-            # 2. Lấy participants thông qua Telethon raw request chuẩn
-            from telethon.tl.functions.phone import GetGroupCallParticipantsRequest
-            from telethon.tl.types import InputGroupCall
+                log.debug(f"[{channel_id}] Không tìm thấy thông tin GroupCall active trên Telegram.")
+                # Nếu không tìm thấy call_info, trả về 1 để tránh việc bot tự dừng phát nhầm
+                return 1
 
             input_call = InputGroupCall(id=call_info.id, access_hash=call_info.access_hash)
 
@@ -97,7 +97,7 @@ class VoiceManager:
                 limit=100
             ))
 
-            # 3. Đếm số lượng listener thật
+            # 2. Đếm số lượng participant ngoại trừ chính Userbot
             real_listeners = [
                 p for p in res.participants
                 if not getattr(p, "left", False) and not getattr(p, "is_self", False)
@@ -108,16 +108,8 @@ class VoiceManager:
             return count
 
         except Exception as e:
-            # Nếu bản Telethon hiện tại thiếu schema request này, fallback dùng call_info.participants_count
-            try:
-                if 'call_info' in locals() and call_info:
-                    p_count = getattr(call_info, "participants_count", 1)
-                    # Trừ 1 cho bản thân Userbot đang phát
-                    return max(0, p_count - 1)
-            except Exception:
-                pass
-
-            log.debug(f"[{channel_id}] Không lấy được chi tiết listener ({e}), fallback giữ stream active.")
+            log.warning(f"[{channel_id}] Lỗi đếm listener: {e} -> Mặc định coi như đang có người nghe (count=1)")
+            # QUAN TRỌNG: Mặc định trả về 1 khi gặp lỗi để tin nhắn tới vẫn phát bình thường!
             return 1
 
     def set_stream_end_callback(self, cb: StreamEndCallback) -> None:
