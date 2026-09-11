@@ -334,35 +334,6 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
         except MessageNotModifiedError:
             pass
 
-    async def _post_listen_button(channel_id: int, guid: str, reply_to_msg_id: int) -> None:
-        """Gắn nút 🔊 ngay dưới bản tin gốc trong kênh đích, để người xem
-        bấm là nghe đọc lại đúng tin đó bất kỳ lúc nào — KHÔNG tạo luồng
-        xử lý riêng, dùng lại đúng callback "pick" đã có sẵn ở
-        /menu → 📃 Danh sách tin chưa đọc (xem _cmd_callback action=="pick").
-
-        Giới hạn nền tảng: Telegram KHÔNG cho gắn inline button vào tin
-        nhắn do người khác/kênh khác đăng — nên đây là bot_client (tài
-        khoản bot riêng, vd @AI_ReadAloud_bot) REPLY 1 tin mới ngay dưới
-        bài gốc, không phải sửa trực tiếp lên bài gốc.
-
-        YÊU CẦU VẬN HÀNH: bot_client phải là member/admin có quyền đăng
-        bài trong kênh/group này — nếu chưa có quyền, Telegram sẽ báo lỗi;
-        bắt lại và chỉ log cảnh báo, KHÔNG được làm crash luồng nhận tin
-        chính (_on_channel_message vẫn phải chạy tiếp bình thường dù gắn
-        nút thất bại)."""
-        try:
-            await bot_client.send_message(
-                channel_id,
-                "🔊 Bấm để nghe bản tin này",
-                reply_to=reply_to_msg_id,
-                buttons=[[Button.inline("🔊 Nghe đọc", _cb("pick", channel_id, guid))]],
-            )
-        except Exception as e:
-            log.warning(
-                f"[{channel_id}] Không gắn được nút 🔊 dưới tin mới (có thể "
-                f"bot_client chưa có quyền đăng bài trong kênh/group này): {e}"
-            )
-
     @bot_client.on(events.CallbackQuery(pattern=rf"^{_CB_PREFIX}:"))
     async def _cmd_callback(event):
         if not _is_admin(event.sender_id):
@@ -569,11 +540,6 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             # tin dịch vụ ghim/pin...) — bỏ qua theo đúng yêu cầu.
             return
         try:
-            guid = str(event.message.id)
-            added = await engine.handle_new_message(guid=guid, text=text)
-            if added:
-                # Gắn nút 🔊 ngay dưới bài gốc — chỉ khi là tin MỚI thật sự
-                # (added != 0), không gắn lại cho tin trùng/bỏ qua.
-                await _post_listen_button(event.chat_id, guid, event.message.id)
+            await engine.handle_new_message(guid=str(event.message.id), text=text)
         except Exception as e:
             log.error(f"[{event.chat_id}] Lỗi xử lý tin nhắn mới: {e}")
