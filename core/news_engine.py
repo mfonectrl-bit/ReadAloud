@@ -72,11 +72,6 @@ class NewsEngine:
         self._chunk_voice = ""
         self._chunk_accent = ""
         self._chunk_speed = 1.0
-        # True = có ít nhất 1 người nghe thật (không tính userbot).
-        # Mặc định False: chỉ chạy khi có event JOINED từ người thật.
-        # Tránh bot chạy mãi khi chỉ còn userbot (event có thể không fire).
-        self._has_listeners = False
-        self._paused_for_no_listeners = True
 
         self._notify = notify_cb or (lambda text: asyncio.sleep(0))
         self._refresh_panel = panel_refresh_cb or (lambda cid: asyncio.sleep(0))
@@ -84,37 +79,6 @@ class NewsEngine:
     @property
     def is_playing_music(self) -> bool:
         return self._playing_music
-
-    async def on_listeners_change(self, has_listeners: bool) -> None:
-        """Callback từ VoiceManager khi số người nghe thật thay đổi."""
-        prev = self._has_listeners
-        self._has_listeners = has_listeners
-        if has_listeners == prev:
-            return
-        if not has_listeners:
-            log.info(f"[{self.channel_id}] Không còn ai nghe → tạm dừng toàn bộ process ngầm (giữ banner).")
-            self._paused_for_no_listeners = True
-            self._cancel_chunk_prefetch()
-            try:
-                await self.voice.pause(self.channel_id)
-            except Exception as e:
-                log.warning(f"[{self.channel_id}] Pause khi mất listener: {e}")
-            self._playing_music = False
-        else:
-            log.info(f"[{self.channel_id}] Có người tham gia → resume hoạt động.")
-            self._paused_for_no_listeners = False
-            # Resume nếu đang playing mode
-            try:
-                playback = await self.state.get_playback()
-                if playback == "playing":
-                    now = await self.state.get_now_playing()
-                    if now:
-                        await self.voice.resume(self.channel_id)
-                    else:
-                        # Hết tin hoặc đang idle → thử phát lại / nhạc
-                        await self.play_next_sequential()
-            except Exception as e:
-                log.warning(f"[{self.channel_id}] Resume sau có listener: {e}")
 
     # ── Nhận tin nhắn mới từ channel/group đã attach ────────────────────
     async def handle_new_message(self, guid: str, text: str) -> int:
@@ -126,11 +90,6 @@ class NewsEngine:
         mode = await self.state.get_mode()
         playback = await self.state.get_playback()
         if mode != MODE_SEQUENTIAL or playback != "playing":
-            return added
-
-        # Không có ai nghe → chỉ xếp hàng, không TTS/play (tiết kiệm tài nguyên)
-        if not self._has_listeners:
-            log.info(f"[{self.channel_id}] Không có listener — chỉ xếp hàng, chờ người tham gia.")
             return added
 
         if self._advancing or self._playing_chime:
@@ -330,8 +289,6 @@ class NewsEngine:
     async def _play_background_music(self) -> bool:
         if not self.music:
             return False
-        if not self._has_listeners:
-            return False
         if await self.state.get_music_muted():
             return False
         path = await self.music.pick_random()
@@ -387,16 +344,6 @@ class NewsEngine:
         return first
 
     async def play_next_sequential(self) -> bool:
-        # Không có ai nghe → không TTS/play, chỉ giữ banner
-        if not self._has_listeners:
-            log.info(f"[{self.channel_id}] play_next_sequential bỏ qua (không có listener).")
-            try:
-                # Giữ banner bằng silence dài, không leave_call
-                await self.voice.join_silent(self.channel_id, seconds=300.0)
-            except Exception as e:
-                log.warning(f"[{self.channel_id}] join_silent giữ banner: {e}")
-            return False
-
         item = await self._pop_coalesced_from_queue()
         if not item:
             await self.state.set_now_playing(None)
@@ -406,8 +353,7 @@ class NewsEngine:
                                     "sẽ tự ngắt để đọc ngay khi có tin mới.")
             else:
                 try:
-                    # Silence dài hơn để banner không mất nhanh
-                    await self.voice.join_silent(self.channel_id, seconds=300.0)
+                    await self.voice.join_silent(self.channel_id, seconds=60.0)
                     log.info(f"[{self.channel_id}] Đã chủ động join lại voice chat giữ banner.")
                 except Exception as e:
                     log.warning(f"[{self.channel_id}] Không join lại được voice chat: {e}")
@@ -447,14 +393,6 @@ class NewsEngine:
             self._ignore_stream_ends -= 1
             return
         if self._advancing:
-            return
-        # Không có ai nghe → không chuyển bài / không TTS, chỉ giữ banner
-        if not self._has_listeners:
-            log.info(f"[{self.channel_id}] stream_end bỏ qua xử lý (không có listener).")
-            try:
-                await self.voice.join_silent(self.channel_id, seconds=300.0)
-            except Exception:
-                pass
             return
 
         if self._chunk_queue:
