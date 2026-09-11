@@ -81,12 +81,18 @@ async def _resolve_channel(user_client: TelegramClient, ref: str) -> int:
     return utils.get_peer_id(entity)
 
 
-def _menu_buttons(channel_id: int, mode: str, playback: str):
-    play_pause_btn = (
-        Button.inline("⏸ Pause", _cb("pause", channel_id))
-        if playback == "playing" else
-        Button.inline("▶️ Play/Resume", _cb("resume", channel_id))
-    )
+def _menu_buttons(channel_id: int, mode: str, playback: str, music_muted: bool = False):
+    # Yêu cầu bro 2026-09-11: nút này đổi nghĩa thành bật/tắt NHẠC NỀN,
+    # không còn tạm dừng cả việc đọc tin nữa (xem NewsEngine.cmd_pause()).
+    # playback != "playing": chưa từng bắt đầu đọc / đã Stop — label vẫn
+    # "Play/Resume" để bắt đầu đọc, callback "resume" (NewsEngine.cmd_resume()
+    # tự nhận biết case này và gọi cmd_play() bên trong).
+    if playback != "playing":
+        play_pause_btn = Button.inline("▶️ Play/Resume", _cb("resume", channel_id))
+    elif music_muted:
+        play_pause_btn = Button.inline("🔊 Bật nhạc nền", _cb("resume", channel_id))
+    else:
+        play_pause_btn = Button.inline("🔇 Tắt nhạc nền", _cb("pause", channel_id))
     mode_btn = (
         Button.inline("🔀 Đổi sang: Chọn bài", _cb("setmode", channel_id, "pick"))
         if mode == "sequential" else
@@ -208,9 +214,10 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
         try:
             mode = await engine.state.get_mode()
             playback = await engine.state.get_playback()
+            music_muted = await engine.state.get_music_muted()
             status = await engine.cmd_status()
             await bot_client.edit_message(chat_id, message_id, status,
-                                           buttons=_menu_buttons(channel_id, mode, playback))
+                                           buttons=_menu_buttons(channel_id, mode, playback, music_muted))
         except MessageNotModifiedError:
             pass
         except Exception as e:
@@ -274,13 +281,14 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             return
         mode = await engine.state.get_mode()
         playback = await engine.state.get_playback()
+        music_muted = await engine.state.get_music_muted()
         status = await engine.cmd_status()
         # Dùng cmd_status() (có dòng "Đang đọc: ...") NGAY từ lúc mở panel,
         # KHÔNG dùng text tĩnh "🎙 Bảng điều khiển" — nếu không, panel vừa
         # mở sẽ trắng thông tin "Đang đọc" cho tới khi track KẾ TIẾP bắt
         # đầu mới có (do _refresh_panel chỉ chạy lúc 1 track bắt đầu), dễ
         # gây hiểu lầm "tin cũ không cập nhật" dù thực ra là "chưa từng có".
-        sent = await event.respond(status, buttons=_menu_buttons(channel_id, mode, playback))
+        sent = await event.respond(status, buttons=_menu_buttons(channel_id, mode, playback, music_muted))
         await engine.state.set_panel(event.chat_id, sent.id)
 
     async def _refresh_menu_after(event, engine, channel_id) -> None:
@@ -292,8 +300,9 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
         try:
             mode = await engine.state.get_mode()
             playback = await engine.state.get_playback()
+            music_muted = await engine.state.get_music_muted()
             status = await engine.cmd_status()
-            await event.edit(status, buttons=_menu_buttons(channel_id, mode, playback))
+            await event.edit(status, buttons=_menu_buttons(channel_id, mode, playback, music_muted))
         except MessageNotModifiedError:
             pass
         except Exception:
@@ -372,8 +381,9 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             await event.answer()
             mode = await engine.state.get_mode()
             playback = await engine.state.get_playback()
+            music_muted = await engine.state.get_music_muted()
             try:
-                await event.edit(msg, buttons=_menu_buttons(channel_id, mode, playback))
+                await event.edit(msg, buttons=_menu_buttons(channel_id, mode, playback, music_muted))
             except MessageNotModifiedError:
                 pass
             return
@@ -420,8 +430,9 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             await event.answer()
             mode = await engine.state.get_mode()
             playback = await engine.state.get_playback()
+            music_muted = await engine.state.get_music_muted()
             try:
-                await event.edit(msg, buttons=_menu_buttons(channel_id, mode, playback))
+                await event.edit(msg, buttons=_menu_buttons(channel_id, mode, playback, music_muted))
             except MessageNotModifiedError:
                 pass
             return
@@ -511,11 +522,12 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
         await event.answer()
         mode = await engine.state.get_mode()
         playback = await engine.state.get_playback()
+        music_muted = await engine.state.get_music_muted()
         # event.edit (KHÔNG phải event.respond) để cập nhật ĐÚNG message
         # bảng điều khiển hiện có — giữ 1 menu duy nhất trong đoạn chat,
         # tránh mỗi lần bấm nút lại bắn ra 1 tin nhắn/menu mới bên dưới.
         try:
-            await event.edit(msg, buttons=_menu_buttons(channel_id, mode, playback))
+            await event.edit(msg, buttons=_menu_buttons(channel_id, mode, playback, music_muted))
         except MessageNotModifiedError:
             # Nội dung + nút y hệt bản cũ (vd bấm Status 2 lần liên tiếp mà
             # trạng thái chưa đổi) — Telegram từ chối edit no-op, bỏ qua.

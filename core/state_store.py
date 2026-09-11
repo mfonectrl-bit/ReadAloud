@@ -57,6 +57,20 @@ class ChannelState:
     async def set_playback(self, state: str) -> None:
         await self._r.set(_k(self.channel_id, "playback"), state)
 
+    # --- music_muted: True = nút "Pause" đã tắt nhạc nền (KHÔNG ảnh hưởng
+    # gì đến việc đọc tin — xem NewsEngine.cmd_pause()/cmd_resume()). Persist
+    # qua Redis (không chỉ biến bộ nhớ) để giữ đúng lựa chọn của admin/thính
+    # giả kể cả khi process restart. ---
+    async def get_music_muted(self) -> bool:
+        return bool(await self._r.get(_k(self.channel_id, "music_muted")))
+
+    async def set_music_muted(self, value: bool) -> None:
+        key = _k(self.channel_id, "music_muted")
+        if value:
+            await self._r.set(key, "1")
+        else:
+            await self._r.delete(key)
+
     # --- queue: danh sách tin CHƯA đọc, FIFO cho mode sequential ---
     async def queue_len(self) -> int:
         return await self._r.llen(_k(self.channel_id, "queue"))

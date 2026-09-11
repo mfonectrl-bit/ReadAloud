@@ -356,8 +356,12 @@ class NewsEngine:
     async def _play_background_music(self) -> bool:
         """Thử phát 1 bài nhạc nền ngẫu nhiên. Trả False ngay (không làm
         gì) nếu tính năng tắt (self.music là None hoặc không có nguồn nào)
-        — để nơi gọi phân biệt được nên fallback sang gì tiếp theo."""
+        HOẶC admin đã tắt nhạc nền qua nút Pause (self.state.music_muted)
+        — để nơi gọi phân biệt được nên fallback sang gì tiếp theo (vd
+        join_silent chờ tin mới thay vì phát nhạc)."""
         if not self.music:
+            return False
+        if await self.state.get_music_muted():
             return False
         path = await self.music.pick_random()
         if not path:
@@ -599,23 +603,37 @@ class NewsEngine:
         return "ℹ️ Đang ở chế độ chọn bài — dùng /list để chọn bài muốn nghe."
 
     async def cmd_pause(self) -> str:
-        await self.state.set_playback("paused")
-        try:
-            await self.voice.pause(self.channel_id)
-        except Exception as e:
-            log.warning(f"[{self.channel_id}] Lỗi pause (có thể không đang phát): {e}")
-        return "⏸ Đã tạm dừng."
+        """Yêu cầu bro 2026-09-11: một số thính giả không thích nghe nhạc
+        nền, chỉ muốn nghe tin — nút "Pause" đổi nghĩa thành CHỈ tắt nhạc
+        nền, KHÔNG còn là tạm dừng toàn bộ như trước (đã có nút Stop riêng
+        cho việc dừng hẳn). KHÔNG đụng tới state.playback — tin đang đọc dở
+        đọc tiếp bình thường, tin mới tới vẫn tự đọc, tự chuyển bài vẫn hoạt
+        động y hệt chưa hề bấm nút này."""
+        await self.state.set_music_muted(True)
+        if self._playing_music:
+            try:
+                await self.voice.pause(self.channel_id)
+            except Exception as e:
+                log.warning(f"[{self.channel_id}] Lỗi tắt nhạc nền (có thể không đang phát): {e}")
+            return "🔇 Đã tắt nhạc nền — tin tức vẫn đọc bình thường."
+        return "🔇 Đã tắt nhạc nền (sẽ không phát nhạc chờ) — tin tức vẫn đọc bình thường."
 
     async def cmd_resume(self) -> str:
-        await self.state.set_playback("playing")
-        now_playing = await self.state.get_now_playing()
-        if now_playing:
+        """Đảo ngược cmd_pause(). Nút "Play/Resume" trên menu dùng chung
+        callback này cho CẢ 2 việc: bắt đầu đọc lần đầu (playback chưa
+        "playing" — vd mới /attach hoặc sau khi Stop) LẪN bật lại nhạc nền
+        (playback đã "playing" — chỉ nhạc đang bị tắt)."""
+        playback = await self.state.get_playback()
+        if playback != "playing":
+            return await self.cmd_play()
+        await self.state.set_music_muted(False)
+        if self._playing_music:
             try:
                 await self.voice.resume(self.channel_id)
-                return "▶️ Tiếp tục."
+                return "🔊 Đã bật lại nhạc nền."
             except Exception as e:
-                log.warning(f"[{self.channel_id}] Lỗi resume, phát lại từ bài kế: {e}")
-        return await self.cmd_play()
+                log.warning(f"[{self.channel_id}] Lỗi bật lại nhạc nền: {e}")
+        return "🔊 Đã bật lại nhạc nền — sẽ phát khi hết tin trong hàng đợi."
 
     async def cmd_skip(self) -> str:
         self._cancel_chunk_prefetch()
@@ -677,4 +695,6 @@ class NewsEngine:
             lines.append("🎵 Đang phát nhạc nền chờ tin mới.")
         elif now_playing:
             lines.append(f"Đang đọc: {now_playing.get('text', '')[:80]}")
+        if await self.state.get_music_muted():
+            lines.append("🔇 Nhạc nền: đang TẮT (bấm nút để bật lại).")
         return "\n".join(lines)
