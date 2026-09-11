@@ -33,8 +33,6 @@ from typing import Callable, Optional
 
 from pytgcalls import PyTgCalls, filters as pytgcalls_filters
 from pytgcalls.types import MediaStream, GroupCallConfig
-from telethon.tl.functions.phone import GetGroupCallParticipantsRequest
-from telethon.tl.types import InputGroupCall
 
 import config
 from core.audio_convert import PYTGCALLS_RATE, PYTGCALLS_CHANNELS, convert_file_to_wav48k
@@ -74,11 +72,13 @@ class VoiceManager:
         loại trừ Userbot/Bot chính chủ. Trả về 0 nếu không có ai hoặc call chưa mở.
         """
         try:
+            from telethon.tl.functions.phone import GetGroupCallParticipantsRequest
+            from telethon.tl.types import InputGroupCall
+
             peer = await self._client.get_input_entity(channel_id)
             full_chat = await self._client.get_entity(peer)
             call_info = getattr(full_chat, "call", None)
 
-            # Nếu không tìm thấy call_info từ entity, thử tìm từ đối tượng call của PyTgCalls
             if not call_info and hasattr(self._app, "calls"):
                 active_call = getattr(self._app, "calls", {}).get(channel_id)
                 if active_call and hasattr(active_call, "full_chat"):
@@ -98,7 +98,6 @@ class VoiceManager:
                 limit=100
             ))
 
-            # Lọc chỉ đếm thành viên thực (không phải bot/userbot hiện tại, chưa thoát)
             real_listeners = [
                 p for p in res.participants
                 if not getattr(p, "left", False) and not getattr(p, "is_self", False)
@@ -110,7 +109,6 @@ class VoiceManager:
 
         except Exception as e:
             log.warning(f"[{channel_id}] Không lấy được số lượng listener trong call: {e}")
-            # Mặc định trả về 1 nếu gặp lỗi API để tránh tự ngắt luồng ngoài ý muốn
             return 1
 
     def set_stream_end_callback(self, cb: StreamEndCallback) -> None:
@@ -145,13 +143,13 @@ class VoiceManager:
 
     async def play_pcm(self, channel_id: int, pcm_bytes: bytes,
                         join_as_channel: bool = True) -> None:
-        """Phát 1 đoạn PCM (đã convert 48kHz/16-bit/stereo) vào voice chat của channel_id."""
+        """Phát 1 đoạn PCM (đã convert 48kHz/16-bit/stereo) vào voice chat."""
         self._cleanup_temp_file(channel_id)
         fd, path = tempfile.mkstemp(suffix=".wav", prefix=f"nv_{channel_id}_")
         os.close(fd)
         with wave.open(path, "wb") as wf:
             wf.setnchannels(PYTGCALLS_CHANNELS)
-            wf.setsampwidth(2)   # 16-bit = 2 byte/sample
+            wf.setsampwidth(2)
             wf.setframerate(PYTGCALLS_RATE)
             wf.writeframes(pcm_bytes)
         self._active_files[channel_id] = path
@@ -168,10 +166,7 @@ class VoiceManager:
         except Exception as e:
             self._cleanup_temp_file(channel_id)
             raise VoiceManagerError(
-                f"Không phát được vào channel {channel_id}: {e}\n"
-                f"Kiểm tra: (1) account đã được cấp quyền 'Manage Voice "
-                f"Chats' ở kênh này chưa, (2) kênh có đang mở voice chat "
-                f"hoặc account có quyền tự bật voice chat không."
+                f"Không phát được vào channel {channel_id}: {e}"
             ) from e
 
     async def _get_volume_adjusted_file(self, file_path: str, volume: float) -> str:
