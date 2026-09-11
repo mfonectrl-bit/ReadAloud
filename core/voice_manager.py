@@ -118,27 +118,50 @@ class VoiceManager:
                     log.error(f"[{channel_id}] Lỗi trong on_stream_end callback: {e}")
 
         # Realtime participant join/leave (py-tgcalls 3.0)
+        # Log mọi update để debug nếu filter không khớp version.
         @self._app.on_update(pytgcalls_filters.call_participant())
-        async def _handle_participant(_client, update: UpdatedGroupCallParticipant):
+        async def _handle_participant(_client, update):
             try:
-                channel_id = update.chat_id
-                participant = update.participant
+                log.info(f"[VoiceManager] Participant update raw: type={type(update).__name__} "
+                         f"chat_id={getattr(update, 'chat_id', None)}")
+                channel_id = getattr(update, "chat_id", None)
+                participant = getattr(update, "participant", None)
+                if channel_id is None or participant is None:
+                    return
+
                 uid = getattr(participant, "user_id", None)
+                action = getattr(participant, "action", None)
+                log.info(f"[{channel_id}] participant uid={uid} action={action} bot_id={self._bot_user_id}")
+
                 if uid is None:
                     return
                 # Bỏ qua chính userbot
                 if self._bot_user_id is not None and uid == self._bot_user_id:
                     return
 
-                action = getattr(participant, "action", None)
                 listeners = self._listeners.setdefault(channel_id, set())
                 prev_has = bool(listeners)
 
-                if action == GroupCallParticipant.Action.JOINED or (
-                    action == GroupCallParticipant.Action.UPDATED and uid not in listeners
-                ):
+                # So sánh bằng value hoặc name để chịu được khác biệt enum giữa version
+                action_name = str(action).upper() if action is not None else ""
+                is_join = (
+                    action == getattr(GroupCallParticipant.Action, "JOINED", None)
+                    or "JOINED" in action_name
+                    or (action == getattr(GroupCallParticipant.Action, "UPDATED", None) and uid not in listeners)
+                    or "UPDATED" in action_name and uid not in listeners
+                )
+                is_leave = (
+                    action in (
+                        getattr(GroupCallParticipant.Action, "LEFT", None),
+                        getattr(GroupCallParticipant.Action, "KICKED", None),
+                    )
+                    or "LEFT" in action_name
+                    or "KICKED" in action_name
+                )
+
+                if is_join:
                     listeners.add(uid)
-                elif action in (GroupCallParticipant.Action.LEFT, GroupCallParticipant.Action.KICKED):
+                elif is_leave:
                     listeners.discard(uid)
 
                 now_has = bool(listeners)
@@ -149,11 +172,11 @@ class VoiceManager:
                     except Exception as e:
                         log.error(f"[{channel_id}] Lỗi listeners_change callback: {e}")
             except Exception as e:
-                log.warning(f"[VoiceManager] Lỗi xử lý participant update: {e}")
+                log.warning(f"[VoiceManager] Lỗi xử lý participant update: {e}", exc_info=True)
 
         await self._app.start()
         self._started = True
-        log.info("[VoiceManager] PyTgCalls đã start (kèm listener tracking).")
+        log.info("[VoiceManager] PyTgCalls đã start (kèm listener tracking, default no-listeners).")
 
     def _cleanup_temp_file(self, channel_id: int) -> None:
         path = self._active_files.pop(channel_id, None)

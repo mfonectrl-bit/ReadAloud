@@ -73,10 +73,10 @@ class NewsEngine:
         self._chunk_accent = ""
         self._chunk_speed = 1.0
         # True = có ít nhất 1 người nghe thật (không tính userbot).
-        # Mặc định True lúc khởi tạo để không block ngay từ đầu;
-        # VoiceManager sẽ cập nhật realtime qua on_listeners_change.
-        self._has_listeners = True
-        self._paused_for_no_listeners = False
+        # Mặc định False: chỉ chạy khi có event JOINED từ người thật.
+        # Tránh bot chạy mãi khi chỉ còn userbot (event có thể không fire).
+        self._has_listeners = False
+        self._paused_for_no_listeners = True
 
         self._notify = notify_cb or (lambda text: asyncio.sleep(0))
         self._refresh_panel = panel_refresh_cb or (lambda cid: asyncio.sleep(0))
