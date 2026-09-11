@@ -142,14 +142,7 @@ class VoiceManager:
                 listeners = self._listeners.setdefault(channel_id, set())
                 prev_has = bool(listeners)
 
-                # So sánh bằng value hoặc name để chịu được khác biệt enum giữa version
                 action_name = str(action).upper() if action is not None else ""
-                is_join = (
-                    action == getattr(GroupCallParticipant.Action, "JOINED", None)
-                    or "JOINED" in action_name
-                    or (action == getattr(GroupCallParticipant.Action, "UPDATED", None) and uid not in listeners)
-                    or "UPDATED" in action_name and uid not in listeners
-                )
                 is_leave = (
                     action in (
                         getattr(GroupCallParticipant.Action, "LEFT", None),
@@ -159,10 +152,12 @@ class VoiceManager:
                     or "KICKED" in action_name
                 )
 
-                if is_join:
-                    listeners.add(uid)
-                elif is_leave:
+                if is_leave:
                     listeners.discard(uid)
+                else:
+                    # action=None / JOINED / UPDATED / bất kỳ → coi như đang nghe
+                    # (log thực tế trên Railway: action thường = None)
+                    listeners.add(uid)
 
                 now_has = bool(listeners)
                 if now_has != prev_has and self._on_listeners_change:
