@@ -10,8 +10,9 @@ Nguồn (dùng chung 1 pool, phát tuần tự theo thứ tự):
   2. Link URL trong config.BGMUSIC_URLS — tải về cache cục bộ ĐÚNG 1 LẦN
      lúc khởi động, các lần phát sau dùng lại cache. Phát sau nguồn Telegram.
 
-Đã BỎ hoàn toàn cơ chế prefetch/ready_buffer ngầm (2026-09-11) — tải và convert
+Đã BỎ hoàn toàn cơ chế prefetch/ready_buffer ngầm — tải và convert
 trực tiếp khi cần phát nhạc để tránh vấp/dồn tiếng/tua nhanh do tranh chấp CPU.
+Tích hợp tự động dọn dẹp bộ nhớ tạm (LRU Auto-Clean max 500MB).
 """
 import asyncio
 import glob
@@ -32,6 +33,7 @@ _AUDIO_EXTS = (".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".opus")
 _CACHE_DIR = "/tmp/bgmusic_cache"
 _DOWNLOAD_TIMEOUT = 30   # giây — nhạc/quảng cáo thường vài MB, không cần lâu hơn
 _TELEGRAM_SCAN_LIMIT = 500   # quét tối đa bấy nhiêu tin gần nhất trong kênh nhạc
+_MAX_CACHE_SIZE_MB = 300   # Giới hạn dung lượng tối đa cho thư mục cache nhạc nền
 
 
 class BackgroundMusicLibrary:
@@ -45,6 +47,38 @@ class BackgroundMusicLibrary:
                 except OSError:
                     pass
             log.info("[BackgroundMusic] Đã dọn dẹp toàn bộ cache nhạc nền cũ.")
+
+    @staticmethod
+    def _check_and_cleanup_cache(max_size_mb: int = _MAX_CACHE_SIZE_MB) -> None:
+        """Kiểm tra và dọn dẹp bớt các file WAV cũ nếu tổng dung lượng cache vượt ngưỡng (MB)."""
+        if not os.path.exists(_CACHE_DIR):
+            return
+        
+        max_bytes = max_size_mb * 1024 * 1024
+        files = []
+        total_size = 0
+
+        for fname in os.listdir(_CACHE_DIR):
+            fpath = os.path.join(_CACHE_DIR, fname)
+            if os.path.isfile(fpath):
+                size = os.path.getsize(fpath)
+                mtime = os.path.getmtime(fpath)
+                files.append((fpath, size, mtime))
+                total_size += size
+
+        if total_size > max_bytes:
+            # Sắp xếp các file theo mtime (cũ nhất đứng trước)
+            files.sort(key=lambda x: x[2])
+            
+            for fpath, size, _ in files:
+                try:
+                    os.remove(fpath)
+                    total_size -= size
+                    log.info(f"[BackgroundMusic] Dọn dẹp cache cũ: {os.path.basename(fpath)} (-{size // (1024*1024)}MB)")
+                except OSError:
+                    pass
+                if total_size <= max_bytes:
+                    break
 
     def __init__(self, telethon_client=None):
         self.clear_cache()  # Tự động dọn dẹp cache cũ khi ứng dụng khởi chạy
@@ -118,6 +152,8 @@ class BackgroundMusicLibrary:
         """Tải + convert trực tiếp khi được gọi."""
         existing = glob.glob(os.path.join(_CACHE_DIR, f"tg_{message_id}_converted.wav"))
         if existing:
+            # Cập nhật mtime để ghi nhận bài này vừa được truy cập/phát gần đây
+            os.utime(existing[0], None)
             return existing[0]
         try:
             msg = await self._client.get_messages(self._tg_channel_entity, ids=message_id)
@@ -151,6 +187,8 @@ class BackgroundMusicLibrary:
 
         if ok and os.path.exists(wav_dest):
             log.info(f"[BackgroundMusic] Đã convert nhạc Telegram (msg id={message_id}) -> WAV {PYTGCALLS_RATE // 1000}kHz.")
+            # Dọn dẹp tự động nếu tổng folder vượt ngưỡng 500MB
+            self._check_and_cleanup_cache()
             return wav_dest
         return None
 
