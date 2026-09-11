@@ -284,20 +284,57 @@ class NewsEngine:
         await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
 
     async def _interrupt_music_and_speak(self) -> None:
-        """Tin mới về giữa lúc đang phát nhạc nền: KHÔNG dừng nhạc/bíp NGAY
-        — pop tin + chạy TTS NGẦM trong lúc nhạc nền vẫn đang phát (tránh lộ
-        khoảng lặng dài, khó đoán trước, sau tiếng bíp — yêu cầu bro
-        2026-09-09). Chỉ khi audio đã sẵn sàng để phát mới: đổi stream sang
-        bíp (KHÔNG rời voice chat — xem CHANGELOG bug "khựng+dồn tiếng" do
-        rời/join call 2 lần liên tiếp) -> chờ đúng _CHIME_TO_READ_DELAY_S
-        giây (cố định, ngắn) -> đọc ngay — tạo cảm giác liền mạch/real-time
-        thay vì im lặng dài không rõ khi nào xong."""
+        """[v0.6.3] Tin mới về giữa lúc đang phát nhạc nền — đổi quy trình
+        theo yêu cầu bro 2026-09-11 (bản cũ chạy TTS+convert (CPU-bound)
+        NGAY TRONG LÚC nhạc nền vẫn đang stream real-time — cùng nguyên
+        nhân tranh chấp CPU đã xác nhận ở CHANGELOG [0.6.0] cho case
+        prefetch nhạc nền, giờ lặp lại ở case này → khựng/dồn tiếng nghe
+        như tua nhanh khi tin mới tràn vào).
+
+        Quy trình MỚI — pause/resume nhạc (KHÔNG rời voice chat, dùng lại
+        đúng cơ chế `voice.pause()`/`voice.resume()` sẵn có cho nút Pause
+        nhạc nền admin — xem cmd_pause/cmd_resume, tránh đúng bug
+        "khựng+dồn tiếng" cũ do leave/rejoin ở CHANGELOG [0.5.5]):
+        1. Pause nhạc NGAY khi có tin mới — trước khi làm gì nặng CPU.
+        2. Phát ping-pong báo hiệu có tin mới (nhạc vẫn đang pause).
+        3. Ping-pong xong -> resume nhạc -> MỚI bắt đầu chạy TTS đoạn đầu
+           (chime rất ngắn nên bro yêu cầu để tuần tự, không chạy song
+           song với chime nữa).
+        4. TTS xong -> pause nhạc lại -> chờ 0.15s (xả buffer PCM cũ,
+           chống dồn frame — cùng khoảng dùng ở _speak_item()) -> đọc.
+        """
+        # 1. Pause nhạc NGAY — trước khi làm bất cứ gì.
+        try:
+            await self.voice.pause(self.channel_id)
+        except Exception as e:
+            log.warning(f"[{self.channel_id}] Không pause được nhạc nền (có thể chưa phát): {e}")
+
         item = await self._pop_coalesced_from_queue()
         if not item:
-            # Bị tin khác lấy mất / hàng đợi rỗng giữa chừng — quay lại
-            # luồng bình thường (tự lo nhạc nền/join_silent nếu cần).
+            # Bị tin khác lấy mất / hàng đợi rỗng giữa chừng — resume nhạc
+            # lại rồi quay về luồng bình thường.
+            try:
+                await self.voice.resume(self.channel_id)
+            except Exception as e:
+                log.warning(f"[{self.channel_id}] Không resume được nhạc nền: {e}")
             await self.play_next_sequential()
             return
+
+        # 2. Ping-pong báo hiệu có tin mới (nhạc đang pause).
+        self._ignore_stream_ends += 1  # bỏ qua stream_end của chính tiếng chime
+        self._playing_chime = True
+        try:
+            await self._play_transition_chime()
+        except Exception as e:
+            log.warning(f"[{self.channel_id}] Chime lỗi (vẫn tiếp tục): {e}")
+        finally:
+            self._playing_chime = False
+
+        # 3. Ping-pong xong -> resume nhạc -> mới chạy TTS đoạn đầu.
+        try:
+            await self.voice.resume(self.channel_id)
+        except Exception as e:
+            log.warning(f"[{self.channel_id}] Không resume được nhạc nền: {e}")
 
         try:
             prepared = await self._prepare_item_audio(item)
@@ -306,8 +343,8 @@ class NewsEngine:
             prepared = None
 
         if not prepared:
-            # Tin rỗng/lỗi TTS — bỏ qua tin này, thử tin kế (không chime,
-            # không để nhạc đứng im chờ).
+            # Tin rỗng/lỗi TTS — bỏ qua tin này, thử tin kế (nhạc đang
+            # phát bình thường, không cần đụng gì thêm).
             try:
                 await self.play_next_sequential()
             except Exception as e:
@@ -316,16 +353,11 @@ class NewsEngine:
 
         pcm_48k, chunks_rest, voice, accent, speed = prepared
 
-        # Audio đã sẵn sàng — giờ mới bíp + chờ cố định rồi đọc.
-        self._ignore_stream_ends += 1  # bỏ qua stream_end của chính tiếng chime
-        self._playing_chime = True
+        # 4. TTS xong -> pause nhạc -> 0.15s -> đọc tin.
         try:
-            await self._play_transition_chime()
-            await asyncio.sleep(_CHIME_TO_READ_DELAY_S)
+            await self.voice.pause(self.channel_id)
         except Exception as e:
-            log.warning(f"[{self.channel_id}] Chime lỗi (vẫn đọc tin): {e}")
-        finally:
-            self._playing_chime = False
+            log.warning(f"[{self.channel_id}] Không pause được nhạc trước khi đọc: {e}")
 
         self._chunk_queue = chunks_rest
         self._chunk_voice, self._chunk_accent, self._chunk_speed = voice, accent, speed
