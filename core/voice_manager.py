@@ -72,21 +72,20 @@ class VoiceManager:
         loại trừ Userbot/Bot chính chủ. Trả về 0 nếu không có ai hoặc call chưa mở.
         """
         try:
-            from telethon.tl.functions.phone import GetGroupCallParticipantsRequest
-            from telethon.tl.types import InputGroupCall
-
+            # 1. Lấy thông tin Call từ FullChannel
+            from telethon.tl.functions.channels import GetFullChannelRequest
+            
             peer = await self._client.get_input_entity(channel_id)
-            full_chat = await self._client.get_entity(peer)
-            call_info = getattr(full_chat, "call", None)
-
-            if not call_info and hasattr(self._app, "calls"):
-                active_call = getattr(self._app, "calls", {}).get(channel_id)
-                if active_call and hasattr(active_call, "full_chat"):
-                    call_info = getattr(active_call.full_chat, "call", None)
+            full_chat_obj = await self._client(GetFullChannelRequest(peer))
+            call_info = getattr(full_chat_obj.full_chat, "call", None)
 
             if not call_info:
                 log.debug(f"[{channel_id}] Không tìm thấy thông tin GroupCall active.")
                 return 0
+
+            # 2. Lấy participants thông qua Telethon raw request chuẩn
+            from telethon.tl.functions.phone import GetGroupCallParticipantsRequest
+            from telethon.tl.types import InputGroupCall
 
             input_call = InputGroupCall(id=call_info.id, access_hash=call_info.access_hash)
 
@@ -98,6 +97,7 @@ class VoiceManager:
                 limit=100
             ))
 
+            # 3. Đếm số lượng listener thật
             real_listeners = [
                 p for p in res.participants
                 if not getattr(p, "left", False) and not getattr(p, "is_self", False)
@@ -108,7 +108,16 @@ class VoiceManager:
             return count
 
         except Exception as e:
-            log.warning(f"[{channel_id}] Không lấy được số lượng listener trong call: {e}")
+            # Nếu bản Telethon hiện tại thiếu schema request này, fallback dùng call_info.participants_count
+            try:
+                if 'call_info' in locals() and call_info:
+                    p_count = getattr(call_info, "participants_count", 1)
+                    # Trừ 1 cho bản thân Userbot đang phát
+                    return max(0, p_count - 1)
+            except Exception:
+                pass
+
+            log.debug(f"[{channel_id}] Không lấy được chi tiết listener ({e}), fallback giữ stream active.")
             return 1
 
     def set_stream_end_callback(self, cb: StreamEndCallback) -> None:
