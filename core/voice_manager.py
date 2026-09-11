@@ -72,44 +72,32 @@ class VoiceManager:
         loại trừ Userbot/Bot chính chủ. Trả về 0 nếu xác định chính xác call trống.
         """
         try:
-            from telethon.tl.functions.phone import GetGroupCallParticipantsRequest
-            from telethon.tl.functions.channels import GetFullChannelRequest
-            from telethon.tl.types import InputGroupCall
+            # 1. Thử lấy thông tin qua PyTgCalls calls map trước (nhanh & chính xác)
+            if hasattr(self._app, "active_calls"):
+                call_obj = self._app.active_calls.get(channel_id)
+                if call_obj and hasattr(call_obj, "participants"):
+                    participants = getattr(call_obj, "participants", [])
+                    real_p = [p for p in participants if not getattr(p, "is_self", False)]
+                    return len(real_p)
 
-            # 1. Resolve entity & full channel
+            # 2. Lấy danh sách qua Telethon GetFullChannelRequest
+            from telethon.tl.functions.channels import GetFullChannelRequest
             peer = await self._client.get_input_entity(channel_id)
             full_chat_res = await self._client(GetFullChannelRequest(peer))
-            
             call_info = getattr(full_chat_res.full_chat, "call", None)
 
             if not call_info:
-                log.debug(f"[{channel_id}] Không tìm thấy thông tin GroupCall active trên Telegram.")
-                # Nếu không tìm thấy call_info, trả về 1 để tránh việc bot tự dừng phát nhầm
-                return 1
+                return 1  # Không thấy thông tin call -> Giữ stream
 
-            input_call = InputGroupCall(id=call_info.id, access_hash=call_info.access_hash)
-
-            res = await self._client(GetGroupCallParticipantsRequest(
-                call=input_call,
-                ids=[],
-                sources=[],
-                offset="",
-                limit=100
-            ))
-
-            # 2. Đếm số lượng participant ngoại trừ chính Userbot
-            real_listeners = [
-                p for p in res.participants
-                if not getattr(p, "left", False) and not getattr(p, "is_self", False)
-            ]
-
-            count = len(real_listeners)
+            # Lấy participants_count từ call_info (không dùng GetGroupCallParticipantsRequest để tránh ImportError)
+            p_count = getattr(call_info, "participants_count", 1)
+            # Trừ 1 cho bản thân Userbot đang stream
+            count = max(0, p_count - 1)
             log.info(f"[{channel_id}] Số người nghe trong Call: {count}")
             return count
 
         except Exception as e:
-            log.warning(f"[{channel_id}] Lỗi đếm listener: {e} -> Mặc định coi như đang có người nghe (count=1)")
-            # QUAN TRỌNG: Mặc định trả về 1 khi gặp lỗi để tin nhắn tới vẫn phát bình thường!
+            log.debug(f"[{channel_id}] Không check được listener detail ({e}) -> Mặc định coi như đang có người nghe.")
             return 1
 
     def set_stream_end_callback(self, cb: StreamEndCallback) -> None:
