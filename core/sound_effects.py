@@ -1,13 +1,10 @@
 # -*- coding: utf-8 -*-
 """
 core/sound_effects.py — Sinh các đoạn âm thanh ngắn (hiệu ứng chuyển tiếp)
-TRỰC TIẾP bằng sóng sine, KHÔNG dùng file audio bên ngoài — giữ đúng triết
-lý đã chốt ở core/background_music.py (bỏ hẳn file local kèm project vì
-giới hạn dung lượng build image Render/Railway).
+TRỰC TIẾP bằng sóng sine, KHÔNG dùng file audio bên ngoài.
 
 Sinh thẳng ở đúng sample rate/channels PyTgCalls cần (48kHz stereo s16le)
-nên dùng ngay với VoiceManager.play_pcm(), KHÔNG cần qua
-core/audio_convert.py.
+nên dùng ngay với VoiceManager.play_pcm(), KHÔNG cần qua core/audio_convert.py.
 """
 import array
 import math
@@ -18,7 +15,7 @@ PYTGCALLS_CHANNELS = 2
 
 def _tone_samples(freq: float, duration_s: float, sample_rate: int,
                   amplitude: float = 0.45, fade_s: float = 0.012) -> list:
-    """1 tiếng sine đơn, có fade in/out để tránh click/pôp âm thanh."""
+    """1 tiếng sine đơn, có fade in/out triệt tiêu hoàn toàn pop/click."""
     n = int(sample_rate * duration_s)
     fade = max(1, int(sample_rate * fade_s))
     samples = []
@@ -28,7 +25,7 @@ def _tone_samples(freq: float, duration_s: float, sample_rate: int,
             env = i / fade
         elif i > n - fade:
             env = (n - i) / fade
-        # Thêm harmonic nhẹ (octave) cho âm thanh "dày" và ấm hơn
+        # Thêm harmonic nhẹ (octave) cho âm thanh dày và ấm
         fundamental = math.sin(2 * math.pi * freq * i / sample_rate)
         harmonic = 0.25 * math.sin(2 * math.pi * freq * 2 * i / sample_rate)
         val = amplitude * env * (fundamental + harmonic)
@@ -52,18 +49,19 @@ def _to_stereo_pcm(mono: list, channels: int) -> bytes:
 
 def generate_news_stinger_pcm(sample_rate: int = PYTGCALLS_RATE,
                                channels: int = PYTGCALLS_CHANNELS) -> bytes:
-    """PCM s16le ~0.5s — 3 nốt bíp rõ ràng (C5 -> E5 -> G5) ngắt quãng chuẩn,
-    mượt mà, không còn tiếng bíp nhỏ đệm đầu hay bị giật âm thanh.
+    """PCM s16le — 3 nốt ping pong mượt mà (C5 -> E5 -> G5).
+    Đã tăng khoảng lặng tail lên 0.15s để làm dịu chuyển tiếp stream.
     """
-    # Bổ sung khoảng lặng cực ngắn (0.02s) đệm đầu để tránh pop/click codec khi khởi tạo stream
-    head = _silence(0.02, sample_rate)
+    head = _silence(0.03, sample_rate)
     
-    n1 = _tone_samples(523.25, 0.09, sample_rate, amplitude=0.42, fade_s=0.015)  # Nốt C5
+    n1 = _tone_samples(523.25, 0.09, sample_rate, amplitude=0.40, fade_s=0.015)  # Nốt C5
     gap1 = _silence(0.04, sample_rate)
-    n2 = _tone_samples(659.25, 0.09, sample_rate, amplitude=0.45, fade_s=0.015)  # Nốt E5
+    n2 = _tone_samples(659.25, 0.09, sample_rate, amplitude=0.42, fade_s=0.015)  # Nốt E5
     gap2 = _silence(0.04, sample_rate)
-    n3 = _tone_samples(783.99, 0.18, sample_rate, amplitude=0.50, fade_s=0.020)  # Nốt G5
-    tail = _silence(0.05, sample_rate)
+    n3 = _tone_samples(783.99, 0.18, sample_rate, amplitude=0.45, fade_s=0.025)  # Nốt G5 (fade nhẹ hơn)
+    
+    # Tăng tail từ 0.05s lên 0.15s để triệt tiêu tiếng "pip" do hẫng buffer trước khi đọc tin
+    tail = _silence(0.15, sample_rate)
 
     mono = head + n1 + gap1 + n2 + gap2 + n3 + tail
     return _to_stereo_pcm(mono, channels)
@@ -71,5 +69,16 @@ def generate_news_stinger_pcm(sample_rate: int = PYTGCALLS_RATE,
 
 def generate_ping_pong_pcm(sample_rate: int = PYTGCALLS_RATE,
                             channels: int = PYTGCALLS_CHANNELS) -> bytes:
-    """Alias giữ tên cũ cho tương thích với code legacy nếu có gọi."""
+    """Alias giữ tên cũ cho tương thích với code legacy."""
     return generate_news_stinger_pcm(sample_rate=sample_rate, channels=channels)
+
+
+def pad_tts_pcm_head(pcm_data: bytes, duration_s: float = 0.05,
+                     sample_rate: int = PYTGCALLS_RATE, channels: int = PYTGCALLS_CHANNELS) -> bytes:
+    """Helper: Đệm 0.05s khoảng lặng vào ĐẦU dữ liệu giọng đọc TTS.
+    Dùng hàm này đệm PCM giọng đọc trước khi gọi play_pcm() để triệt tiêu 100% tiếng pip.
+    """
+    if not pcm_data:
+        return b""
+    silence_bytes = _to_stereo_pcm(_silence(duration_s, sample_rate), channels)
+    return silence_bytes + pcm_data

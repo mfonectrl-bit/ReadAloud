@@ -25,13 +25,17 @@ class AudioConvertError(Exception):
 async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int = 1,
                             speed: float = 1.0) -> bytes:
     """Chuyển đổi PCM từ Gemini TTS sang PCM 48kHz Stereo cho PyTgCalls."""
-    # Validator: Bỏ qua ngay nếu PCM rỗng (xảy ra khi toàn bộ Gemini API keys bị Rate Limit)
     if not raw_pcm or len(raw_pcm) < 100:
-        raise AudioConvertError("PCM đầu vào quá ngắn hoặc rỗng (Gemini TTS bị Rate Limit).")
+        raise AudioConvertError("PCM đầu vào quá ngắn hoặc rỗng.")
 
     src_rate = src_rate or TTS_SAMPLE_RATE
-    
-    # Đưa soxr resampler vào thẳng chuỗi audio filter thay vì CLI flag riêng lẻ để tránh lỗi Assertion
+
+    # TẠO SILENCE PADDING: 0.05s khoảng lặng (2 byte/sample * src_channels * src_rate * 0.05)
+    # Giúp triệt tiêu tiếng "pip/click" do đè buffer giữa Ping-Pong và TTS
+    silence_samples = int(src_rate * src_channels * 0.05)
+    silence_padding = b'\x00\x00' * silence_samples
+    padded_pcm = silence_padding + raw_pcm
+
     filters = [
         "highpass=f=60",
         f"aresample={PYTGCALLS_RATE}:resampler=soxr:precision=28:cheby=1"
@@ -58,19 +62,17 @@ async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int 
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await proc.communicate(input=raw_pcm)
+        stdout, stderr = await proc.communicate(input=padded_pcm) # Truyền padded_pcm thay vì raw_pcm
 
         if proc.returncode != 0:
-            err_msg = stderr.decode(errors="ignore")[:500]
-            raise AudioConvertError(f"ffmpeg lỗi (code {proc.returncode}): {err_msg}")
+            raise AudioConvertError(f"ffmpeg lỗi: {stderr.decode(errors='ignore')[:500]}")
         if not stdout:
-            raise AudioConvertError("ffmpeg trả về audio rỗng — kiểm tra lại PCM đầu vào từ TTS.")
+            raise AudioConvertError("ffmpeg trả về audio rỗng.")
         return stdout
     except Exception as e:
         log.error(f"Lỗi pcm_to_pytgcalls: {e}")
         raise
-
-
+    
 async def convert_file_to_wav48k(input_path: str, output_path: str, volume: float = 1.0) -> bool:
     """Chuyển đổi bất kỳ file audio nào (m4a, mp3...) sang WAV 48kHz Stereo 16-bit cho PyTgCalls.
     Tối ưu filter chain tránh clipping và chống xén tiếng do Telegram AGC/Noise Suppression.
