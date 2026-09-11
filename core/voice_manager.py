@@ -78,27 +78,41 @@ class VoiceManager:
         return await self._client.get_input_entity(channel_id)
 
     async def get_listeners_count(self, channel_id: int) -> int:
-        """[v0.6.0] Kiểm tra số lượng người nghe THỰC SỰ trong Video/Voice Call,
-        loại trừ Userbot/Bot chính chủ. Trả về 0 nếu xác định chính xác call trống.
+        """[v0.6.1] Kiểm tra chính xác số người nghe thực tế trong Voice Chat
+        bằng cách query trực tiếp thông tin Group Call tươi từ Telegram.
         """
         try:
             from telethon.tl.functions.channels import GetFullChannelRequest
+            from telethon.tl.functions.phone import GetGroupCallRequest
 
+            # 1. Lấy thông tin channel để lấy InputGroupCall handle
             peer = await self._client.get_input_entity(channel_id)
             full_chat_res = await self._client(GetFullChannelRequest(peer))
-            call_info = getattr(full_chat_res.full_chat, "call", None)
+            call_handle = getattr(full_chat_res.full_chat, "call", None)
 
-            if not call_info:
-                log.debug(f"[{channel_id}] Không tìm thấy thông tin GroupCall active trên Telegram.")
+            if not call_handle:
+                log.debug(f"[{channel_id}] Không tìm thấy Group Call active trên channel.")
                 return 1
 
-            p_count = getattr(call_info, "participants_count", 1)
-            count = max(0, p_count - 1)
-            log.info(f"[{channel_id}] Số người nghe trong Call: {count}")
-            return count
+            # 2. Query trực tiếp phiên Group Call tươi từ Telegram MTProto
+            group_call_res = await self._client(GetGroupCallRequest(call=call_handle, limit=100))
+            call_data = group_call_res.call
+
+            # 3. Lấy tổng số listener trong call
+            total_participants = getattr(call_data, "participants_count", 0)
+            
+            # Nếu participants_count = 0 nhưng call vẫn mở, fallback kiểm tra độ dài mảng participants
+            if total_participants == 0 and hasattr(group_call_res, "participants"):
+                total_participants = len(group_call_res.participants)
+
+            # Trừ 1 cho chính Userbot đang tham gia phát
+            real_count = max(0, total_participants - 1)
+            
+            log.info(f"[{channel_id}] Số người nghe thực tế trong Call (đã trừ bot): {real_count}")
+            return real_count
 
         except Exception as e:
-            log.debug(f"[{channel_id}] Không lấy được chi tiết listener ({e}) -> Mặc định coi như đang có người nghe.")
+            log.debug(f"[{channel_id}] Lỗi đếm listener chi tiết ({e}) -> Mặc định giữ 1 để không ngắt stream.")
             return 1
 
     def set_stream_end_callback(self, cb: StreamEndCallback) -> None:
