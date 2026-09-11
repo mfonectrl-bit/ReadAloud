@@ -1,5 +1,12 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-11
+
+- [ ] 🔴 Deploy v0.6.1, gắn thêm vài kênh cùng lúc (≥3), xác nhận không
+      còn bị 429 dồn dập do trùng key giữa các kênh nữa (fix `_KeyPool`
+      né key đang busy — xem CHANGELOG [0.6.1]). Chưa có log Railway thật
+      xác nhận.
+
 ## Rà soát 2026-09-09 (bro xác nhận từng mục)
 
 - [ ] 🔴 Deploy v0.6.0, nghe thật xem còn hiện tượng "khựng rồi tăng tốc

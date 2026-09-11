@@ -2,6 +2,62 @@
 
 ---
 
+## [0.6.1] — 2026-09-11 — Fix trùng Gemini API key khi nhiều kênh gọi TTS đồng thời
+
+### Bối cảnh
+Bro hỏi: gắn thêm nhiều kênh (5 kênh) thì các kênh đọc song song thật
+(đã đúng từ trước, mỗi kênh 1 `NewsEngine` riêng qua
+`core/channel_manager.py`), nhưng tất cả dùng CHUNG 1 `GeminiTTS`
+instance (tạo 1 lần ở `main.py`) → chung 1 vòng xoay key. Bro lo đúng:
+nếu 5 kênh gọi TTS gần như đồng thời, có thể bị phát TRÙNG key đang
+"bay" (đang có request chưa trả lời) → fail đồng loạt → retry lại vẫn
+có thể trùng tiếp, lặp tới khi hết key hoặc bị Google chặn.
+
+### Nguyên nhân (verify bằng đọc code, không đoán)
+`core/tts.py` trước bản này dùng `itertools.cycle(self.api_keys)` xoay
+vòng key — cơ chế này chỉ biết THỨ TỰ GỌI, không biết key nào đang
+in-flight. 2 chỗ tiêu thụ:
+- `_call_sync()` (đường REST) chạy trong `loop.run_in_executor()` —
+  **thread pool thật**, nhiều kênh gọi cùng lúc = nhiều thread thật cùng
+  gọi `next()` trên 1 cycle dùng chung → không đảm bảo an toàn, đặc biệt
+  khi có retry (key fail làm cycle bị xoay global, không tính theo
+  kênh).
+- `synthesize_chunk_live()` (đường Live API) chạy trong event loop, đa
+  task async, cùng vấn đề.
+
+### Fix
+`core/tts.py` — thêm class `_KeyPool` (mới, đặt ngay trước `GeminiTTS`):
+- Giữ 1 set các key đang "busy" (đang có request bay) + 1 con trỏ
+  round-robin.
+- `acquire()`: trả về key RẢNH đầu tiên theo thứ tự round-robin, bỏ qua
+  key đang busy. Nếu số cuộc gọi đồng thời > số key cấu hình (toàn bộ
+  key đang busy) thì fallback trả key theo vòng bình thường, chấp nhận
+  dùng trùng tạm + log cảnh báo — không block vô hạn.
+- `release()`: trả key về pool, gọi trong `finally` ở cả `_call_sync()`
+  và `synthesize_chunk_live()` — key được thả ra NGAY khi request đó
+  xong (dù thành công hay lỗi), không giữ suốt cả hàm.
+- Dùng `threading.Lock` (không dùng `asyncio.Lock`) vì phải an toàn xuyên
+  cả thread pool executor lẫn event loop.
+- Bỏ `import itertools` (không còn dùng).
+
+### Verify
+✅ `py_compile` qua. ✅ Test cô lập `_KeyPool` bằng
+`concurrent.futures.ThreadPoolExecutor` thật (không mock):
+- 5 thread gọi đồng thời trên pool 5 key (dùng `threading.Barrier` ép
+  acquire cùng lúc) → xác nhận **0 collision**, mỗi thread nhận đúng 1
+  key riêng, `_busy` rỗng sau khi tất cả xong.
+- 12 thread đồng thời trên pool 5 key (cố tình vượt quá số key) → xác
+  nhận fallback hoạt động đúng (không crash, không deadlock), `_busy`
+  vẫn rỗng sau khi tất cả xong — key luôn được release đúng.
+- Grep toàn project xác nhận không còn chỗ nào tham chiếu `_key_cycle`
+  cũ.
+
+🔴 CHƯA verify bằng log Railway thật với nhiều kênh chạy song song thật
+— cần bro deploy + gắn thử ≥3 kênh cùng lúc, xem tỉ lệ 429 có giảm hẳn
+không.
+
+---
+
 ## [0.6.0] — 2026-09-09 — FastTelethon (tải nhạc đa luồng thật) + fix khựng/tăng tốc do tranh CPU
 
 ### Bối cảnh

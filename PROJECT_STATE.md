@@ -1,7 +1,19 @@
 # PROJECT STATE — News Voice Bot
 
-**Last updated:** 2026-09-09
-**Current version:** v0.6.0 — Tải nhạc/quảng cáo từ kênh Telegram bằng
+**Last updated:** 2026-09-11
+**Current version:** v0.6.1 — Fix trùng Gemini API key khi nhiều kênh
+đọc tin song song. Trước bản này, mọi kênh dùng chung 1 `GeminiTTS`
+instance với `itertools.cycle` xoay vòng key — không biết key nào đang
+in-flight, nên nhiều kênh gọi TTS gần như đồng thời có thể bị phát
+TRÙNG key đang bay (đặc biệt đường REST `_call_sync()` chạy trong thread
+pool executor thật). Fix: thêm `_KeyPool` — round-robin nhưng né key
+đang busy, có fallback an toàn khi số kênh đồng thời > số key cấu hình.
+Đã verify bằng test đa luồng thật trong sandbox (0 collision khi số
+cuộc gọi ≤ số key). 🔴 CHƯA verify bằng log Railway thật khi chạy nhiều
+kênh song song — bro cần deploy + gắn thử vài kênh, báo lại tỉ lệ 429.
+Xem CHANGELOG [0.6.1] để biết chi tiết.
+
+**Trước đó (v0.6.0):** — Tải nhạc/quảng cáo từ kênh Telegram bằng
 FastTelethon thật (đa kết nối song song, xem CHANGELOG [0.6.0] mục 2) +
 fix thứ tự phát nhạc nền nhảy/lặp bài (mục 1) + fix khựng-rồi-tăng-tốc
 kiểu bắt kịp livestream khi phát nhạc nền trên Railway Free/Hobby (CPU

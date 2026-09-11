@@ -29,7 +29,7 @@ Output: PCM s16le mono, sample rate lấy theo config.TTS_SAMPLE_RATE (mặc
 import asyncio
 import base64
 import functools
-import itertools
+import threading
 from typing import Optional
 
 import requests
@@ -64,6 +64,60 @@ class TTSError(Exception):
     pass
 
 
+class _KeyPool:
+    """Round-robin key pool né trùng key giữa các kênh đang gọi TTS đồng
+    thời (nhiều kênh = nhiều NewsEngine chạy song song, xem
+    core/channel_manager.py, đều dùng chung 1 GeminiTTS instance tạo ở
+    main.py).
+
+    Vấn đề của itertools.cycle cũ: chỉ xoay vòng tuần tự theo THỨ TỰ GỌI,
+    không biết key nào đang có request bay (in-flight) — 2 kênh gọi gần
+    như đồng thời có thể bị phát trùng key nếu cycle quay đúng lúc, nhất
+    là khi có retry (key fail/429 làm cycle bị xáo global, không theo
+    kênh). REST path (_call_sync) còn chạy trong thread pool executor
+    thật (xem synthesize_chunk() -> loop.run_in_executor) nên đây là race
+    điều kiện đa luồng thật, không chỉ lý thuyết — dùng threading.Lock
+    (không dùng asyncio.Lock vì asyncio.Lock không an toàn xuyên thread).
+
+    acquire(): trả về key đang RẢNH đầu tiên theo thứ tự round-robin (bỏ
+    qua key đang busy). Nếu toàn bộ key đang busy (số cuộc gọi đồng thời
+    > số key cấu hình) thì fallback trả key theo vòng bình thường, chấp
+    nhận dùng trùng tạm — không block vô hạn, chỉ log cảnh báo.
+    release(): luôn gọi trong finally ở nơi dùng, trả key về pool ngay
+    khi request đó xong (thành công hay lỗi), không giữ suốt cả hàm.
+    """
+
+    def __init__(self, keys: list):
+        self._keys = list(keys)
+        self._n = len(self._keys)
+        self._busy = set()
+        self._rr_idx = 0
+        self._lock = threading.Lock()
+
+    def acquire(self) -> str:
+        with self._lock:
+            for _ in range(self._n):
+                key = self._keys[self._rr_idx]
+                self._rr_idx = (self._rr_idx + 1) % self._n
+                if key not in self._busy:
+                    self._busy.add(key)
+                    return key
+            key = self._keys[self._rr_idx]
+            self._rr_idx = (self._rr_idx + 1) % self._n
+            log.warning(
+                f"[TTS/KeyPool] Toàn bộ {self._n} key đang busy — dùng trùng "
+                f"key ...{key[-4:]} (số cuộc gọi TTS đồng thời > số key cấu hình)."
+            )
+            return key
+
+    def release(self, key: str):
+        with self._lock:
+            self._busy.discard(key)
+
+    def __len__(self):
+        return self._n
+
+
 class GeminiTTS:
     def __init__(self, api_keys: Optional[list] = None, model: str = "", voice: str = "", live_model: str = ""):
         self.api_keys = api_keys or GEMINI_API_KEYS
@@ -72,51 +126,54 @@ class GeminiTTS:
         self.model = model or TTS_MODEL
         self.voice = voice or TTS_VOICE
         self.live_model = live_model or TTS_LIVE_MODEL
-        self._key_cycle = itertools.cycle(self.api_keys)
+        self._key_pool = _KeyPool(self.api_keys)
 
     def _call_sync(self, text: str, voice: str) -> bytes:
         """Gọi generateContent 1 lần, trả về PCM bytes thô. Raise TTSError
         nếu TOÀN BỘ key đều fail."""
         last_err = None
         for _ in range(len(self.api_keys)):
-            key = next(self._key_cycle)
-            url = _GENERATE_URL.format(model=self.model)
-            payload = {
-                "contents": [{"parts": [{"text": text}]}],
-                "generationConfig": {
-                    "responseModalities": ["AUDIO"],
-                    "speechConfig": {
-                        "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}
+            key = self._key_pool.acquire()
+            try:
+                url = _GENERATE_URL.format(model=self.model)
+                payload = {
+                    "contents": [{"parts": [{"text": text}]}],
+                    "generationConfig": {
+                        "responseModalities": ["AUDIO"],
+                        "speechConfig": {
+                            "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}
+                        },
                     },
-                },
-            }
-            try:
-                resp = requests.post(
-                    url, params={"key": key}, json=payload, timeout=60,
-                )
-            except requests.RequestException as e:
-                last_err = e
-                log.warning(f"[TTS] Request lỗi (key ...{key[-4:]}): {e}")
-                continue
-            if resp.status_code == 429:
-                last_err = TTSError(f"429 rate-limited (key ...{key[-4:]})")
-                log.warning(f"[TTS] Key ...{key[-4:]} bị rate-limit, thử key khác.")
-                continue
-            if resp.status_code >= 400:
-                last_err = TTSError(f"HTTP {resp.status_code}: {resp.text[:300]}")
-                log.warning(f"[TTS] Lỗi HTTP (key ...{key[-4:]}): {last_err}")
-                continue
-            try:
-                data = resp.json()
-                b64_audio = (
-                    data["candidates"][0]["content"]["parts"][0]
-                        ["inlineData"]["data"]
-                )
-                return base64.b64decode(b64_audio)
-            except (KeyError, IndexError, ValueError) as e:
-                last_err = TTSError(f"Response không đúng format mong đợi: {e} | raw={str(data)[:300]}")
-                log.error(f"[TTS] {last_err}")
-                continue
+                }
+                try:
+                    resp = requests.post(
+                        url, params={"key": key}, json=payload, timeout=60,
+                    )
+                except requests.RequestException as e:
+                    last_err = e
+                    log.warning(f"[TTS] Request lỗi (key ...{key[-4:]}): {e}")
+                    continue
+                if resp.status_code == 429:
+                    last_err = TTSError(f"429 rate-limited (key ...{key[-4:]})")
+                    log.warning(f"[TTS] Key ...{key[-4:]} bị rate-limit, thử key khác.")
+                    continue
+                if resp.status_code >= 400:
+                    last_err = TTSError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+                    log.warning(f"[TTS] Lỗi HTTP (key ...{key[-4:]}): {last_err}")
+                    continue
+                try:
+                    data = resp.json()
+                    b64_audio = (
+                        data["candidates"][0]["content"]["parts"][0]
+                            ["inlineData"]["data"]
+                    )
+                    return base64.b64decode(b64_audio)
+                except (KeyError, IndexError, ValueError) as e:
+                    last_err = TTSError(f"Response không đúng format mong đợi: {e} | raw={str(data)[:300]}")
+                    log.error(f"[TTS] {last_err}")
+                    continue
+            finally:
+                self._key_pool.release(key)
         raise TTSError(f"Tất cả {len(self.api_keys)} key đều fail. Lỗi cuối: {last_err}")
 
     async def synthesize_chunk_live(self, text_chunk: str, voice: str = "", accent: str = "") -> bytes:
@@ -144,7 +201,7 @@ class GeminiTTS:
         )
         last_err = None
         for _ in range(len(self.api_keys)):
-            key = next(self._key_cycle)
+            key = self._key_pool.acquire()
             try:
                 client = genai.Client(api_key=key)
                 live_config = genai_types.LiveConnectConfig(
@@ -191,6 +248,8 @@ class GeminiTTS:
                 last_err = e
                 log.warning(f"[TTS/Live] Lỗi (key ...{key[-4:]}): {type(e).__name__}: {e}")
                 continue
+            finally:
+                self._key_pool.release(key)
         raise TTSError(f"Tất cả {len(self.api_keys)} key đều fail (Live API). Lỗi cuối: {last_err}")
 
     async def synthesize_chunk(self, text_chunk: str, voice: str = "", accent: str = "") -> bytes:
