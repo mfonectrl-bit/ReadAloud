@@ -5,16 +5,17 @@ xem config.TTS_SAMPLE_RATE) sang định dạng PyTgCalls cần cho raw audio in
 (PCM s16le, 24kHz, stereo — đã tối ưu giảm 50% băng thông cho kết nối Tor/VPN).
 
 Dùng ffmpeg qua subprocess — tối ưu resampler SOXR giữ dải treble sạch
-và loại bỏ hiện tượng giật frame Telegram AGC.
+và loại bỏ hiện tượng giật frame Telegram AGC. Có tích hợp đo lường perf log.
 """
 import asyncio
+import time
+import os
 
 from config import TTS_SAMPLE_RATE
 from logger import get_logger
 
 log = get_logger("audio_convert")
 
-# Cấu hình đã điều chỉnh sample rate xuống 24000Hz để giảm băng thông qua Tor/VPN
 PYTGCALLS_RATE     = 24000
 PYTGCALLS_CHANNELS = 2
 PYTGCALLS_SAMPLE_FMT = "s16le"
@@ -25,7 +26,7 @@ class AudioConvertError(Exception):
 
 async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int = 1,
                             speed: float = 1.0) -> bytes:
-    """Chuyển đổi PCM từ Gemini TTS sang PCM 24kHz Stereo cho PyTgCalls."""
+    """Chuyển đổi PCM từ Gemini TTS sang PCM 24kHz Stereo cho PyTgCalls kèm log đo đạc thực tế."""
     if not raw_pcm or len(raw_pcm) < 100:
         raise AudioConvertError("PCM đầu vào quá ngắn hoặc rỗng.")
 
@@ -56,6 +57,7 @@ async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int 
         "pipe:1",
     ]
 
+    t0 = time.perf_counter()
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -63,28 +65,29 @@ async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int 
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await proc.communicate(input=padded_pcm) # Truyền padded_pcm thay vì raw_pcm
+        stdout, stderr = await proc.communicate(input=padded_pcm)
+        elapsed = time.perf_counter() - t0
 
         if proc.returncode != 0:
             raise AudioConvertError(f"ffmpeg lỗi: {stderr.decode(errors='ignore')[:500]}")
         if not stdout:
             raise AudioConvertError("ffmpeg trả về audio rỗng.")
+        
+        # Ghi log thông số thực tế để kiểm tra hiệu năng
+        log.info(f"[Perf] pcm_to_pytgcalls | in: {len(raw_pcm)}B | out: {len(stdout)}B | time: {elapsed:.3f}s")
         return stdout
     except Exception as e:
         log.error(f"Lỗi pcm_to_pytgcalls: {e}")
         raise
     
 async def convert_file_to_wav48k(input_path: str, output_path: str, volume: float = 1.0) -> bool:
-    """Chuyển đổi bất kỳ file audio nào (m4a, mp3...) sang WAV 24kHz Stereo 16-bit cho PyTgCalls.
-    Tối ưu filter chain tránh clipping và chống xén tiếng do Telegram AGC/Noise Suppression.
-    """
+    """Chuyển đổi file audio sang WAV 24kHz Stereo kèm đo đạc thời gian và dung lượng output thực tế."""
     filters = []
     
     if volume and volume != 1.0:
-        # Thứ tự chuẩn: Cắt dải siêu trầm -> Giảm volume -> Bù nhẹ Treble chống đục tiếng Telegram AGC
         filters.append("highpass=f=60")
         filters.append(f"volume={volume}")
-        filters.append("treble=g=3:f=6000")  # Chỉnh nhẹ g=3 ở 6kHz chuẩn hơn g=4 ở 8kHz
+        filters.append("treble=g=3:f=6000")
     else:
         filters.append("highpass=f=60")
 
@@ -92,7 +95,7 @@ async def convert_file_to_wav48k(input_path: str, output_path: str, volume: floa
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-i", input_path,
         "-af", ",".join(filters),
-        "-resampler", "soxr",          # Dùng SoX resampler thay vì swresample
+        "-resampler", "soxr",
         "-precision", "28",
         "-cheby", "1",
         "-ar", str(PYTGCALLS_RATE), 
@@ -101,6 +104,7 @@ async def convert_file_to_wav48k(input_path: str, output_path: str, volume: floa
         output_path
     ]
 
+    t0 = time.perf_counter()
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -108,9 +112,14 @@ async def convert_file_to_wav48k(input_path: str, output_path: str, volume: floa
             stderr=asyncio.subprocess.PIPE,
         )
         _, stderr = await proc.communicate()
+        elapsed = time.perf_counter() - t0
+
         if proc.returncode != 0:
             log.error(f"Lỗi convert file audio '{input_path}': {stderr.decode(errors='ignore')[:500]}")
             return False
+        
+        out_size = os.path.getsize(output_path) if os.path.exists(output_path) else 0
+        log.info(f"[Perf] convert_file | file: {os.path.basename(input_path)} | size: {out_size}B | time: {elapsed:.3f}s")
         return True
     except Exception as e:
         log.error(f"Ngoại lệ convert_file_to_wav48k: {e}")
