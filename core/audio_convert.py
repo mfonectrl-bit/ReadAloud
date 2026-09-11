@@ -22,18 +22,21 @@ PYTGCALLS_SAMPLE_FMT = "s16le"
 class AudioConvertError(Exception):
     pass
 
-
 async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int = 1,
                             speed: float = 1.0) -> bytes:
     """Chuyển đổi PCM từ Gemini TTS sang PCM 48kHz Stereo cho PyTgCalls."""
-    if not raw_pcm:
-        raise AudioConvertError("PCM đầu vào rỗng — kiểm tra lại TTS output.")
+    # Validator: Bỏ qua ngay nếu PCM rỗng (xảy ra khi toàn bộ Gemini API keys bị Rate Limit)
+    if not raw_pcm or len(raw_pcm) < 100:
+        raise AudioConvertError("PCM đầu vào quá ngắn hoặc rỗng (Gemini TTS bị Rate Limit).")
 
     src_rate = src_rate or TTS_SAMPLE_RATE
     
-    # 1. Bỏ aresample=async=1 để tránh giật/khựng giọng đọc TTS
-    # 2. Bổ sung highpass lọc rác trầm giúp Telegram AGC không bị xén dải cao
-    filters = ["highpass=f=60"]
+    # Đưa soxr resampler vào thẳng chuỗi audio filter thay vì CLI flag riêng lẻ để tránh lỗi Assertion
+    filters = [
+        "highpass=f=60",
+        f"aresample={PYTGCALLS_RATE}:resampler=soxr:precision=28:cheby=1"
+    ]
+    
     if speed and abs(speed - 1.0) >= 0.02:
         speed_clamped = max(0.5, min(2.0, speed))
         filters.append(f"atempo={speed_clamped:.3f}")
@@ -43,11 +46,7 @@ async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int 
         "-f", "s16le", "-ar", str(src_rate), "-ac", str(src_channels),
         "-i", "pipe:0",
         "-af", ",".join(filters),
-        "-resampler", "soxr",         # Tối ưu: Dùng SoX resampler giữ treble
-        "-precision", "28",           # Độ chính xác mẫu cao nhất
-        "-cheby", "1",                # Giữ phản hồi tần số tuyến tính
         "-f", PYTGCALLS_SAMPLE_FMT, 
-        "-ar", str(PYTGCALLS_RATE), 
         "-ac", str(PYTGCALLS_CHANNELS),
         "pipe:1",
     ]
@@ -62,7 +61,8 @@ async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int 
         stdout, stderr = await proc.communicate(input=raw_pcm)
 
         if proc.returncode != 0:
-            raise AudioConvertError(f"ffmpeg lỗi (code {proc.returncode}): {stderr.decode(errors='ignore')[:500]}")
+            err_msg = stderr.decode(errors="ignore")[:500]
+            raise AudioConvertError(f"ffmpeg lỗi (code {proc.returncode}): {err_msg}")
         if not stdout:
             raise AudioConvertError("ffmpeg trả về audio rỗng — kiểm tra lại PCM đầu vào từ TTS.")
         return stdout
