@@ -23,7 +23,7 @@ import requests
 
 import config
 from logger import get_logger
-from core.audio_convert import convert_file_to_wav48k
+from core.audio_convert import convert_file_to_wav48k, PYTGCALLS_RATE
 from core.fast_telethon import download_media_fast
 
 log = get_logger("background_music")
@@ -139,7 +139,7 @@ class BackgroundMusicLibrary:
             return None
 
     async def _finish_convert(self, raw_path: str, message_id: int) -> Optional[str]:
-        """Convert file raw -> WAV 48kHz chuẩn (ffmpeg)."""
+        """Convert file raw -> WAV chuẩn theo PYTGCALLS_RATE (ffmpeg)."""
         wav_dest = os.path.join(_CACHE_DIR, f"tg_{message_id}_converted.wav")
         ok = await convert_file_to_wav48k(raw_path, wav_dest)
 
@@ -150,7 +150,7 @@ class BackgroundMusicLibrary:
                 pass
 
         if ok and os.path.exists(wav_dest):
-            log.info(f"[BackgroundMusic] Đã convert nhạc Telegram (msg id={message_id}) -> WAV 48kHz.")
+            log.info(f"[BackgroundMusic] Đã convert nhạc Telegram (msg id={message_id}) -> WAV {PYTGCALLS_RATE // 1000}kHz.")
             return wav_dest
         return None
 
