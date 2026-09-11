@@ -592,29 +592,6 @@ class NewsEngine:
         await self._speak_item(item)
         return True
 
-    async def play_replay(self, guid: str, text: str) -> bool:
-        """Nghe LẠI 1 tin BẤT KỲ LÚC NÀO qua nút 🔊 "Nghe đọc" dưới bài gốc.
-        Khác play_selected(): KHÔNG tra hàng đợi (hàng đợi pop/xoá tin ngay
-        khi đọc xong -> tra ở đó cho tin ĐÃ đọc luôn fail, đây là nguyên
-        nhân bug "Không tìm thấy tin" bro báo kèm ảnh chụp màn hình).
-
-        `text` do CALLER (telethon_bot.py) tự fetch lại TRỰC TIẾP từ tin
-        gốc trên Telegram bằng message id (guid) ngay trước khi gọi hàm này
-        — tin gốc vẫn còn nguyên trong kênh nên đọc lại được vô thời hạn,
-        KHÔNG cần cache/TTL riêng (đã bỏ bản Redis history 7 ngày trước đó
-        theo đúng góp ý của bro — tin gốc vẫn còn thì đọc lại được, mất/bị
-        xoá thì thôi).
-
-        Ngắt NGAY phát hiện tại (nhạc nền hoặc tin khác) để đọc tin được
-        chọn trước — giống hệt hành vi play_selected()/pick, không tự động
-        chuyển bài kế tiếp khi đọc xong."""
-        text = (text or "").strip()
-        if not text:
-            await self._notify("⚠️ Không tìm thấy nội dung tin gốc (có thể đã bị xoá).")
-            return False
-        await self._speak_item({"guid": guid, "text": text})
-        return True
-
     # ── Điều khiển từ command ──────────────────────────────────────────
     async def on_stream_end(self) -> None:
         """Callback khi hết audio bài phát."""

@@ -183,15 +183,11 @@ def _speed_picker_buttons(channel_id: int):
 
 
 def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
-                       channels: ChannelManager, admin_ids: set, bot_id: int = 0) -> None:
+                       channels: ChannelManager, admin_ids: set) -> None:
     """Đăng ký toàn bộ event handler, chia trên 2 client (xem docstring đầu
     file — lý do bắt buộc phải tách, KHÔNG gộp chung 1 client được).
     admin_ids: set user_id được phép điều khiển (rỗng = cho phép bất kỳ ai
-    DM được điều khiển).
-    bot_id: user id của chính bot_client (bot_me.id) — BẮT BUỘC để
-    _on_channel_message lọc bỏ tin do chính bot vừa gửi (nút 🔊 "Bấm để
-    nghe bản tin này"), tránh vòng lặp vô tận (xem CHANGELOG bug "spam nút
-    🔊 vô hạn")."""
+    DM được điều khiển)."""
 
     def _is_admin(sender_id: int) -> bool:
         return not admin_ids or sender_id in admin_ids
@@ -315,28 +311,6 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             pass
         await _refresh_menu_after(event, engine, channel_id)
 
-    async def _run_replay_background(engine, channel_id: int, guid: str) -> None:
-        """Chạy play_replay() ở nền cho nút 🔊 "Nghe đọc" dưới bài gốc.
-        Tự fetch lại NỘI DUNG THẬT từ tin gốc trên Telegram (get_messages
-        bằng message id = guid) ngay trước khi đọc — không cache riêng,
-        không giới hạn thời gian (xem docstring play_replay() trong
-        core/news_engine.py). KHÔNG gọi _refresh_menu_after() như
-        _run_pick_background() — nút này nằm trên 1 tin nhắn reply ĐỘC LẬP
-        trong kênh đích (không phải panel /menu), edit nó thành nội dung
-        status/menu là sai chỗ; giữ nguyên message + nút để còn bấm nghe
-        lại nhiều lần tiếp theo."""
-        try:
-            text = ""
-            try:
-                msg = await user_client.get_messages(channel_id, ids=int(guid))
-                text = (msg.raw_text or "").strip() if msg else ""
-            except Exception as e:
-                log.warning(f"[{channel_id}] Không fetch lại được tin gốc id={guid}: {e}")
-            await engine.play_replay(guid, text)
-        except Exception:
-            # Lỗi cụ thể đã được _speak_item log + notify_cb báo qua DM rồi.
-            pass
-
     async def _run_cmd_background(coro, event, engine, channel_id) -> None:
         """Chạy 1 lệnh engine CHẬM (play/resume/skip — có thể trigger TTS
         đồng bộ bên trong play_next_sequential(), xem CHANGELOG bug
@@ -359,35 +333,6 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             await event.edit(text, buttons=buttons)
         except MessageNotModifiedError:
             pass
-
-    async def _post_listen_button(channel_id: int, guid: str, reply_to_msg_id: int) -> None:
-        """Gắn nút 🔊 ngay dưới bản tin gốc trong kênh đích, để người xem
-        bấm là nghe đọc lại đúng tin đó bất kỳ lúc nào — KHÔNG tạo luồng
-        xử lý riêng, dùng lại đúng callback "pick" đã có sẵn ở
-        /menu → 📃 Danh sách tin chưa đọc (xem _cmd_callback action=="pick").
-
-        Giới hạn nền tảng: Telegram KHÔNG cho gắn inline button vào tin
-        nhắn do người khác/kênh khác đăng — nên đây là bot_client (tài
-        khoản bot riêng, vd @AI_ReadAloud_bot) REPLY 1 tin mới ngay dưới
-        bài gốc, không phải sửa trực tiếp lên bài gốc.
-
-        YÊU CẦU VẬN HÀNH: bot_client phải là member/admin có quyền đăng
-        bài trong kênh/group này — nếu chưa có quyền, Telegram sẽ báo lỗi;
-        bắt lại và chỉ log cảnh báo, KHÔNG được làm crash luồng nhận tin
-        chính (_on_channel_message vẫn phải chạy tiếp bình thường dù gắn
-        nút thất bại)."""
-        try:
-            await bot_client.send_message(
-                channel_id,
-                "🔊 Bấm để nghe bản tin này",
-                reply_to=reply_to_msg_id,
-                buttons=[[Button.inline("🔊 Nghe đọc", _cb("replay", channel_id, guid))]],
-            )
-        except Exception as e:
-            log.warning(
-                f"[{channel_id}] Không gắn được nút 🔊 dưới tin mới (có thể "
-                f"bot_client chưa có quyền đăng bài trong kênh/group này): {e}"
-            )
 
     @bot_client.on(events.CallbackQuery(pattern=rf"^{_CB_PREFIX}:"))
     async def _cmd_callback(event):
@@ -479,16 +424,6 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
                 await event.edit(msg, buttons=_menu_buttons(channel_id, mode, playback))
             except MessageNotModifiedError:
                 pass
-            return
-        elif action == "replay":
-            # Nút 🔊 "Nghe đọc" dưới bài gốc trong kênh đích — tra HISTORY
-            # (7 ngày mặc định) thay vì hàng đợi, nên nghe lại được NGAY CẢ
-            # KHI tin đã được đọc từ lâu (khác "pick", xem play_replay()
-            # trong news_engine.py). KHÔNG edit message này (không phải
-            # panel /menu) — chỉ answer() 1 toast báo đang xử lý, giữ
-            # nguyên nút để bấm nghe lại nhiều lần sau này.
-            asyncio.create_task(_run_replay_background(engine, channel_id, extra))
-            await event.answer("🔊 Đang đọc lại tin này...")
             return
         elif action == "voicecfg":
             text, buttons = await _voicecfg_view(engine, channel_id)
@@ -596,13 +531,6 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
     async def _on_channel_message(event):
         if event.is_private:
             return
-        # BẮT BUỘC: bỏ qua tin do chính bot_client gửi (vd nút 🔊 "Bấm để
-        # nghe bản tin này" tự reply dưới bài gốc) — nếu không sẽ bị coi là
-        # "tin mới", gắn nút tiếp, nút đó lại kích hoạt tiếp -> vòng lặp vô
-        # tận (xem CHANGELOG bug "spam nút 🔊 vô hạn", báo bởi bro kèm ảnh
-        # chụp màn hình).
-        if bot_id and event.sender_id == bot_id:
-            return
         engine = channels.get(event.chat_id)
         if not engine:
             return
@@ -612,11 +540,6 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             # tin dịch vụ ghim/pin...) — bỏ qua theo đúng yêu cầu.
             return
         try:
-            guid = str(event.message.id)
-            added = await engine.handle_new_message(guid=guid, text=text)
-            if added:
-                # Gắn nút 🔊 ngay dưới bài gốc — chỉ khi là tin MỚI thật sự
-                # (added != 0), không gắn lại cho tin trùng/bỏ qua.
-                await _post_listen_button(event.chat_id, guid, event.message.id)
+            await engine.handle_new_message(guid=str(event.message.id), text=text)
         except Exception as e:
             log.error(f"[{event.chat_id}] Lỗi xử lý tin nhắn mới: {e}")
