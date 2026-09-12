@@ -1,7 +1,19 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-12
-**Current version:** v0.6.8 — Rà soát toàn bộ code theo yêu cầu bro, tìm
+**Current version:** v0.6.9 — Giữ cache nhạc nền giữa các lần restart.
+
+- Bỏ `clear_cache()` lúc `__init__` của `BackgroundMusicLibrary`.
+- Cache WAV đã convert được giữ lại sau restart/deploy.
+- Chỉ dọn LRU khi tổng dung lượng vượt 300 MB (cơ chế cũ `_check_and_cleanup_cache` vẫn giữ nguyên).
+- Mục tiêu: giảm convert on-demand lần đầu → giảm spike CPU → giảm khựng/tua nhanh trên Free tier.
+- Không đụng rate, filter, volume, audio_parameters.
+
+Xem CHANGELOG [0.6.9].
+
+---
+
+**Trước đó (v0.6.8):** Rà soát toàn bộ code theo yêu cầu bro, tìm
 được 2 bug thật + dọn rác:
 - **Bug đã fix**: `main.py` gọi `voice.stop_all()` qua `hasattr()` guard
   nhưng method này CHƯA TỪNG tồn tại — toàn bộ voice chat không được

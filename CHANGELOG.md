@@ -2,6 +2,32 @@
 
 ---
 
+## [0.6.9] — 2026-09-12 — Giữ cache nhạc nền giữa các lần restart
+
+### Yêu cầu
+Bro xác nhận hiện tượng khựng nhẹ + tua nhanh vẫn còn trên Free tier.
+Đồng ý giữ cache nhạc nền (chỉ dọn khi vượt 300 MB), không giảm filter,
+không hạ rate thêm.
+
+### Thay đổi (scope hẹp)
+- `core/background_music.py`:
+  - Bỏ `self.clear_cache()` trong `__init__`.
+  - Cache WAV đã convert được giữ lại giữa các lần restart/deploy.
+  - Cơ chế LRU `_check_and_cleanup_cache(max 300 MB)` vẫn chạy sau mỗi
+    lần convert thành công (không đổi).
+  - Cập nhật docstring cho khớp hành vi mới.
+
+### Lý do
+Mỗi lần start trước đây xoá sạch `/tmp/bgmusic_cache` → mọi bài đều phải
+download + convert lại lần đầu → spike CPU đúng lúc bắt đầu phát trên
+Free tier → dễ gây underrun (khựng rồi dồn tiếng). Giữ cache giúp bài
+đã từng phát sẵn sàng ngay, giảm tải convert on-demand.
+
+### Không đụng
+- Rate, filter soxr/highpass/treble, volume logic, prefetch, audio_parameters.
+
+---
+
 ## [0.6.8] — 2026-09-12 — Fix VoiceManager không dọn dẹp lúc shutdown + 2 task background không giữ ref + dọn rác
 
 ### Yêu cầu

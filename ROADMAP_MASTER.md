@@ -1,5 +1,16 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-12 (v0.6.9 — giữ cache nhạc nền)
+
+- [ ] 🔴 Deploy v0.6.9, restart app 1–2 lần, để hàng đợi tin rỗng → phát
+      nhạc nền. Xác nhận: bài đã từng phát trước đó **không** phải
+      download/convert lại (log không còn `[Perf] convert_file` cho bài
+      đó, hoặc thời gian rất ngắn vì chỉ hit cache).
+- [ ] 🔴 Nghe thử: hiện tượng khựng nhẹ + tua nhanh có giảm rõ so với
+      trước khi giữ cache không (đặc biệt lần phát đầu sau restart).
+- [ ] 🟡 Nếu vẫn còn khựng rõ trên Free tier → coi như giới hạn tài
+      nguyên hosting, không tiếp tục tối ưu code theo hướng này.
+
 ## Rà soát 2026-09-12 (v0.6.8 — fix bug shutdown + dọn rác)
 
 - [ ] 🔴 Deploy v0.6.8, restart/redeploy vài lần — xác nhận log Deploy

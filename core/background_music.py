@@ -23,7 +23,9 @@ nhạc đăng thêm NGAY LẬP TỨC — không cần restart hay redeploy app.
 
 Đã BỎ hoàn toàn cơ chế prefetch/ready_buffer ngầm — tải và convert
 trực tiếp khi cần phát nhạc để tránh vấp/dồn tiếng/tua nhanh do tranh chấp CPU.
-Tích hợp tự động dọn dẹp bộ nhớ tạm (LRU Auto-Clean max 500MB).
+Cache nhạc nền được GIỮ LẠI giữa các lần restart/deploy (chỉ dọn LRU khi
+vượt ngưỡng dung lượng, xem _check_and_cleanup_cache). Không còn clear
+toàn bộ lúc khởi động.
 """
 import asyncio
 import glob
@@ -106,7 +108,10 @@ class BackgroundMusicLibrary:
                     break
 
     def __init__(self, telethon_client=None):
-        self.clear_cache()  # Tự động dọn dẹp cache cũ khi ứng dụng khởi chạy
+        # [v0.6.9] Không còn clear_cache() lúc khởi động — giữ cache giữa
+        # các lần restart/deploy để bài nhạc đã convert sẵn phát ngay,
+        # giảm spike CPU + hiện tượng khựng/tua nhanh lần đầu. Chỉ dọn
+        # LRU khi vượt _MAX_CACHE_SIZE_MB (gọi trong _finish_convert).
 
         self._client = telethon_client
         self._tg_channel_entity = None
