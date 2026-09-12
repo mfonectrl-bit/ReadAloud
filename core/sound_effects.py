@@ -3,14 +3,21 @@
 core/sound_effects.py — Sinh các đoạn âm thanh ngắn (hiệu ứng chuyển tiếp)
 TRỰC TIẾP bằng sóng sine, KHÔNG dùng file audio bên ngoài.
 
-Sinh thẳng ở đúng sample rate/channels PyTgCalls cần (48kHz stereo s16le)
-nên dùng ngay với VoiceManager.play_pcm(), KHÔNG cần qua core/audio_convert.py.
+Sinh thẳng ở đúng sample rate/channels PyTgCalls cần nên dùng ngay với
+VoiceManager.play_pcm(), KHÔNG cần qua bước resample của core/audio_convert.py.
+
+[Fix đồng bộ rate] PYTGCALLS_RATE/PYTGCALLS_CHANNELS import THẲNG từ
+core/audio_convert.py — đây là nguồn duy nhất cho toàn bộ project, không
+tự khai báo hằng số riêng ở đây nữa. Trước đây file này tự set cứng 48000
+trong khi audio_convert.py + voice_manager.py dùng 24000 → PCM sinh ra ở
+48kHz nhưng play_pcm() lại ghi header WAV theo 24kHz (đọc PYTGCALLS_RATE
+từ audio_convert.py) → phát sai tốc độ/tông. Giờ đổi giá trị chỉ cần sửa
+1 chỗ duy nhất: audio_convert.PYTGCALLS_RATE.
 """
 import array
 import math
 
-PYTGCALLS_RATE = 48000
-PYTGCALLS_CHANNELS = 2
+from core.audio_convert import PYTGCALLS_RATE, PYTGCALLS_CHANNELS
 
 
 def _tone_samples(freq: float, duration_s: float, sample_rate: int,
