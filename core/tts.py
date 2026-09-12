@@ -262,22 +262,4 @@ class GeminiTTS:
         fn = functools.partial(self._call_sync, text_chunk, voice)
         return await loop.run_in_executor(None, fn)
 
-    async def synthesize(self, text: str, voice: str = "", accent: str = "") -> bytes:
-        """Chuyển text -> PCM bytes. Tự chia đoạn nếu text dài hơn
-        TTS_MAX_CHARS_PER_CALL, nối các đoạn PCM lại (cùng sample rate/mono
-        nên nối trực tiếp bằng cách cộng bytes là hợp lệ, không cần
-        transcode giữa các đoạn).
 
-        accent (tuỳ chọn): "Northern"/"Southern"/"" — chèn style instruction
-        vào ĐẦU MỖI chunk (mỗi lần gọi generateContent là 1 request độc lập,
-        không có context/session giữa các đoạn, nên phải lặp lại instruction
-        ở từng đoạn để giữ accent nhất quán xuyên suốt cả bài dài)."""
-        chunks = chunk_text(text, TTS_MAX_CHARS_PER_CALL)
-        if not chunks:
-            return b""
-        pcm_parts = []
-        for i, chunk in enumerate(chunks):
-            pcm = await self.synthesize_chunk(chunk, voice=voice, accent=accent)
-            pcm_parts.append(pcm)
-            log.info(f"[TTS] Đoạn {i + 1}/{len(chunks)} xong ({len(pcm)} bytes PCM).")
-        return b"".join(pcm_parts)

@@ -2,7 +2,8 @@
 """
 core/audio_convert.py — Resample PCM thô từ Gemini TTS (mono, thường 24kHz,
 xem config.TTS_SAMPLE_RATE) sang định dạng PyTgCalls cần cho raw audio input
-(PCM s16le, 24kHz, stereo — đã tối ưu giảm 50% băng thông cho kết nối Tor/VPN).
+(PCM s16le, stereo). PYTGCALLS_RATE là nguồn DUY NHẤT cho toàn project —
+đổi 1 chỗ này là đủ, mọi module khác import từ đây.
 
 Dùng ffmpeg qua subprocess — tối ưu resampler SOXR giữ dải treble sạch
 và loại bỏ hiện tượng giật frame Telegram AGC. Có tích hợp đo lường perf log.
@@ -16,7 +17,7 @@ from logger import get_logger
 
 log = get_logger("audio_convert")
 
-PYTGCALLS_RATE     = 48000
+PYTGCALLS_RATE     = 41000
 PYTGCALLS_CHANNELS = 2
 PYTGCALLS_SAMPLE_FMT = "s16le"
 
@@ -26,7 +27,7 @@ class AudioConvertError(Exception):
 
 async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int = 1,
                             speed: float = 1.0) -> bytes:
-    """Chuyển đổi PCM từ Gemini TTS sang PCM 24kHz Stereo cho PyTgCalls kèm log đo đạc thực tế."""
+    """Chuyển đổi PCM từ Gemini TTS sang PCM PYTGCALLS_RATE/Stereo cho PyTgCalls kèm log đo đạc thực tế."""
     if not raw_pcm or len(raw_pcm) < 100:
         raise AudioConvertError("PCM đầu vào quá ngắn hoặc rỗng.")
 
@@ -81,7 +82,7 @@ async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int 
         raise
     
 async def convert_file_to_wav48k(input_path: str, output_path: str, volume: float = 1.0) -> bool:
-    """Chuyển đổi file audio sang WAV 24kHz Stereo kèm đo đạc thời gian và dung lượng output thực tế."""
+    """Chuyển đổi file audio sang WAV PYTGCALLS_RATE/Stereo kèm đo đạc thời gian và dung lượng output thực tế."""
     filters = []
     
     if volume and volume != 1.0:

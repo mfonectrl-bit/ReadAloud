@@ -110,6 +110,14 @@ class ChannelState:
         raw = await self._r.lpop(_k(self.channel_id, "queue"))
         return json.loads(raw) if raw else None
 
+    async def queue_push_front(self, item: dict) -> None:
+        """Đẩy 1 tin vào ĐẦU hàng đợi (lpush) — dùng khi trả lại tin bị pop
+        ra lỡ tay (vd _pop_coalesced_from_queue pop quá dư rồi muốn hoàn lại
+        đúng vị trí đầu, giữ thứ tự FIFO). KHÔNG dedup theo guid ở đây vì
+        tin đã từng được pop ra rồi nên guid vẫn còn trong seen_guids — nếu
+        qua queue_push_new_items sẽ bị bỏ qua do trùng guid."""
+        await self._r.lpush(_k(self.channel_id, "queue"), json.dumps(item, ensure_ascii=False))
+
     async def queue_pop_by_guid(self, guid: str) -> Optional[dict]:
         """Lấy + xoá 1 tin CỤ THỂ theo guid (dùng cho mode pick — user chọn
         tin không nhất thiết ở đầu hàng đợi)."""

@@ -279,10 +279,13 @@ class NewsEngine:
             prepared = None
 
         if not prepared:
+            # [Fix] Giảm _ignore_stream_ends đã tăng cho chime — chime đã phát
+            # xong, không có play_pcm TTS nào theo sau nên on_stream_end thật
+            # sẽ không bao giờ được kích hoạt để tự giảm. Nếu không giảm ở đây,
+            # on_stream_end tiếp theo (từ nhạc nền hoặc bài kế) bị nuốt oan.
+            self._ignore_stream_ends = max(0, self._ignore_stream_ends - 1)
             log.warning(f"[{self.channel_id}] Tin lỗi TTS, thử chuyển tin tiếp theo hoặc bật lại nhạc nền...")
-            # Thử đọc tin tiếp theo trong queue
             ok = await self.play_next_sequential()
-            # Nếu queue đã hết tin hoặc không thể đọc tin tiếp theo, chủ động phát lại nhạc nền
             if not ok and not self._playing_music:
                 await self._play_background_music()
             return
@@ -419,9 +422,6 @@ class NewsEngine:
             await self._on_stream_end_locked()
 
     async def _on_stream_end_locked(self) -> None:
-        if self._ignore_stream_ends > 0:
-            self._ignore_stream_ends -= 1
-            return
         if self._advancing:
             return
 

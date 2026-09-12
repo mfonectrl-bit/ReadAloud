@@ -17,7 +17,7 @@ theo đúng version cài trên máy, chỉ phải sửa đúng file này, không
 chỗ khác. Đã pin version cụ thể trong requirements.txt — nếu nâng cấp version,
 kiểm tra lại đúng các lời gọi bên dưới trước.
 
-Cách phát: ghi PCM (đã convert 48kHz/stereo) ra file tạm **.wav** (CÓ
+Cách phát: ghi PCM (đã convert theo PYTGCALLS_RATE/stereo) ra file tạm **.wav** (CÓ
 header WAV chuẩn — không phải .raw thô, xem chú thích trong play_pcm() lý
 do bắt buộc phải có header), phát bằng MediaStream(file_path) — dùng file
 thay vì raw byte stream để tương thích rộng nhất giữa các phiên bản
@@ -49,10 +49,9 @@ log = get_logger("voice_manager")
 # trình ffmpeg RIÊNG của nó đọc lại file, luôn ép -ar/-ac theo
 # audio_parameters trước khi đưa vào NTgCalls mã hoá Opus, hoàn toàn
 # TÁCH BIỆT với bước convert nội bộ của mình ở audio_convert.py). Thiếu
-# dòng này thì việc hạ PYTGCALLS_RATE xuống 24000 chỉ có tác dụng ở file
-# .wav tạm mình tạo ra, còn lúc phát pytgcalls vẫn tự upsample ngược lên
-# 48kHz/stereo — tốn CPU y hệt (thậm chí hơn) như chưa hề hạ rate, không
-# giảm được tình trạng khựng/tua nhanh khi CPU host bị nghẽn.
+# dòng này thì pytgcalls bỏ qua PYTGCALLS_RATE của mình, tự resample lên
+# 48kHz/stereo — tốn CPU y hệt (thậm chí hơn), không giảm được tình trạng
+# khựng/tua nhanh khi CPU host bị nghẽn.
 _STREAM_AUDIO_PARAMS = AudioParameters(bitrate=PYTGCALLS_RATE, channels=PYTGCALLS_CHANNELS)
 
 # Cache file nhạc nền ĐÃ áp volume — dùng chung thư mục cache với
