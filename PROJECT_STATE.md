@@ -1,7 +1,34 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-12
-**Current version:** v0.6.9 — Giữ cache nhạc nền giữa các lần restart.
+**Current version:** v0.6.10 — Fix nút "Bật lại Phát trực tiếp" không
+hoạt động khi bro lỡ tay tắt call từ userbot + thêm cơ chế TỰ ĐỘNG phát
+hiện/rejoin (không cần bấm nút):
+- **Nguyên nhân đã verify bằng test tái hiện**: `cmd_reconnect()` chỉ tin
+  vào cờ nội bộ `now_playing`/`is_playing_music` — cờ này KHÔNG có cơ hội
+  tự dọn khi call bị đóng đột ngột ngoài code (Telegram không báo), nên
+  treo sai mãi "tưởng vẫn đang phát", bấm nút cũng vô dụng.
+- **Đã fix**: `VoiceManager.is_in_call()` mới — kiểm tra THẬT qua
+  `PyTgCalls.group_calls` thay vì tin cờ nội bộ. `cmd_reconnect()` giờ
+  check thật trước, call chết thì rejoin bất kể cờ nói gì.
+- **Đã thêm tự động**: đăng ký event `chat_update(LEFT_CALL)` của
+  pytgcalls (KICKED/CLOSED_VOICE_CHAT/DISCARDED_CALL...) → tự dọn state +
+  tự rejoin ngay, có báo qua DM riêng. Có cơ chế `_expected_leave`
+  (cửa sổ 5s) để KHÔNG nhầm với việc chính `/stop`/`/skip` tự rời call
+  (nếu không lọc sẽ biến 2 lệnh đó thành vòng lặp tự rejoin — đã test kỹ
+  để đảm bảo không xảy ra).
+- Đã verify bằng test mock đầy đủ: tái hiện bug gốc, `/stop`+`/skip`
+  KHÔNG bị auto-rejoin nhầm, call chết ngoài ý muốn THÌ có auto-rejoin,
+  cmd_reconnect() không rejoin thừa khi call còn sống thật. Chạy lại toàn
+  bộ test cũ — không hồi quy.
+- 🔴 CHƯA có test thật trên Railway — cần bro xác nhận cả 3: tự bật lại
+  khi lỡ tắt, nút bấm tay vẫn ăn, `/stop`+`/skip` không bị rejoin nhầm.
+
+Xem đầy đủ CHANGELOG [0.6.10].
+
+---
+
+**Trước đó (v0.6.9):** Giữ cache nhạc nền giữa các lần restart.
 
 - Bỏ `clear_cache()` lúc `__init__` của `BackgroundMusicLibrary`.
 - Cache WAV đã convert được giữ lại sau restart/deploy.

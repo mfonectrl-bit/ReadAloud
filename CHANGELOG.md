@@ -2,6 +2,87 @@
 
 ---
 
+## [0.6.10] — 2026-09-12 — Fix "Bật lại Phát trực tiếp" không hoạt động sau khi lỡ tay tắt call + tự động phát hiện/rejoin
+
+### Yêu cầu
+Bro báo: lỡ tay tắt "Phát trực tiếp" bằng chính account userbot. Banner
+không tự bật lại (trước kia thi thoảng tự bật lại được), bấm nút "🔄 Bật
+lại Phát trực tiếp" trên bot cũng không ăn thua. Xác nhận làm cả 2: (1)
+fix nút bấm tay, (2) thêm cơ chế tự động phát hiện + tự rejoin ngay,
+không cần bro tự bấm.
+
+### Nguyên nhân (đã tái hiện bằng test TRƯỚC khi sửa)
+`cmd_reconnect()` (xử lý nút "Bật lại Phát trực tiếp") chỉ kiểm tra 2 cờ
+nội bộ `is_playing_music`/`now_playing` — 2 cờ này CHỈ được dọn khi tin
+đọc xong bình thường (`on_stream_end`) hoặc khi `/stop`. Khi call bị đóng
+ĐỘT NGỘT từ chính userbot (ngoài luồng code, Telegram không báo gì cho
+bot biết), **không có sự kiện nào dọn 2 cờ này** — chúng vẫn treo y như
+đang phát thật. `cmd_reconnect()` thấy cờ đó tưởng "vẫn ổn" → **không hề
+gọi lại rejoin** → banner không bao giờ lên lại kể cả bấm nút. Test tái
+hiện xác nhận: gọi `cmd_reconnect()` đúng tình huống này trả về "Đang đọc
+tin rồi — không cần bật lại" nhưng 0 lần rejoin thật.
+
+### Cơ chế mới (verify qua đọc source `py-tgcalls==3.0.0rc3` cài thật)
+- `pytgcalls` có sẵn event `filters.chat_update(ChatUpdate.Status.LEFT_CALL)`
+  — gộp `KICKED`/`LEFT_GROUP`/`CLOSED_VOICE_CHAT`/`DISCARDED_CALL`/
+  `BUSY_CALL`, đúng loại sự kiện báo "call vừa kết thúc", kể cả do bị
+  đóng ngoài ý muốn. Trước bản này KHÔNG hề đăng ký lắng nghe event này.
+- **Vấn đề khi thêm listener này**: đọc source
+  `handle_mtproto_updates.py` xác nhận event `LEFT_CALL` cũng tự bắn khi
+  CHÍNH code mình chủ động `leave_call()` (VD `/stop`, `/skip` — cả 2 đều
+  gọi `voice.stop()` rồi rejoin lại ngay sau đó) — nếu không lọc, thêm
+  listener này sẽ biến `/stop`/`/skip` thành vòng lặp tự rejoin ngay sau
+  khi vừa rời, phá hỏng 2 lệnh đang chạy tốt. Giải pháp: `VoiceManager`
+  đánh dấu `_expected_leave[channel_id] = time.time()` NGAY TRƯỚC khi tự
+  gọi `leave_call()` trong `stop()`; handler event `LEFT_CALL` nếu thấy
+  timestamp này còn trong vòng 5 giây thì coi là hệ quả của chính mình,
+  bỏ qua — quá 5 giây (hoặc không có timestamp nào) mới coi là thật sự
+  ngoài ý muốn và tự rejoin.
+- `VoiceManager.is_in_call(channel_id)` mới — kiểm tra THẬT qua
+  `PyTgCalls.group_calls` (property có sẵn, cũng đang dùng lại ở
+  `stop_all()` từ [0.6.8]) thay vì tin vào cờ nội bộ có thể bị treo sai.
+
+### Đã sửa
+- `core/voice_manager.py`: thêm `is_in_call()`, `set_call_ended_callback()`,
+  đăng ký handler `chat_update(LEFT_CALL)` (lọc qua `_expected_leave` như
+  trên), đánh dấu `_expected_leave` trong `stop()`, dọn cờ này khi rejoin
+  thành công (`play_pcm()`/`play_file()`).
+- `core/channel_manager.py`: nối callback `on_call_ended` tới đúng
+  `NewsEngine` của channel đó (giống cách `on_stream_end`/
+  `on_listener_change` đã làm).
+- `core/news_engine.py`:
+  - `cmd_reconnect()`: kiểm tra `voice.is_in_call()` THẬT trước — nếu
+    call đã chết dù cờ nội bộ nói gì, vẫn dọn sạch state cũ rồi rejoin.
+    Nếu call thật sự còn sống, giữ nguyên hành vi cũ (không rejoin thừa).
+  - Thêm `on_call_ended()` (tự động, do `ChannelManager` gọi) + `_rejoin()`
+    (helper dùng chung, dọn state cũ + `_play_background_music()` hoặc
+    `join_silent()`) — dùng chung logic với `cmd_reconnect()`, tránh lặp
+    code. Tự rejoin xong có báo qua `notify_cb` (DM riêng) để bro biết
+    ngay cả khi không đang mở /menu; nếu tự rejoin thất bại cũng báo rõ
+    để bro biết cần bấm tay.
+
+### Đã verify (mock, không cần Railway thật)
+- Tái hiện ĐÚNG bug gốc trước khi sửa: `cmd_reconnect()` không rejoin
+  khi `now_playing` còn treo — xác nhận bug thật, không đoán mò.
+- Sau khi sửa: `/stop` và `/skip` (mô phỏng gọi `voice.stop()`) —
+  **KHÔNG** trigger auto-rejoin (đúng ý, không phá 2 lệnh này).
+- Call bị đóng ngoài ý muốn (không qua `stop()`) — **CÓ** trigger
+  callback `on_call_ended`, dọn sạch `_listeners` cũ.
+- `_expected_leave` hết hạn >5s vẫn coi là ngoài ý muốn (không bị treo
+  cờ vĩnh viễn nếu event đến trễ/không đến).
+- `cmd_reconnect()` sau fix: call đã chết dù `now_playing` còn treo →
+  rejoin được thật + dọn sạch `now_playing`; call còn sống thật + đang
+  đọc tin thật → KHÔNG rejoin thừa (giữ nguyên hành vi cũ, không hồi quy).
+- Chạy lại toàn bộ test cũ (idle-pause, listener tracking, stop_all,
+  background task ref) — không hồi quy tính năng nào.
+- 🔴 CHƯA có test thật trên Railway — cần bro: (1) thử lỡ tay tắt "Phát
+  trực tiếp" từ userbot xem có tự bật lại trong vài giây không (không
+  cần bấm gì), (2) bấm "🔄 Bật lại Phát trực tiếp" thử trường hợp cũ xem
+  còn ăn không, (3) thử `/stop` và `/skip` bình thường xác nhận KHÔNG bị
+  tự rejoin lại ngay sau đó (đúng ý muốn dừng thật).
+
+---
+
 ## [0.6.9] — 2026-09-12 — Giữ cache nhạc nền giữa các lần restart
 
 ### Yêu cầu

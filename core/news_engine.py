@@ -572,18 +572,67 @@ class NewsEngine:
         return f"✅ Đã đổi chế độ: {label}."
 
     async def cmd_reconnect(self) -> str:
-        if self.is_playing_music:
-            return "🎵 Đang phát nhạc nền rồi — không cần bật lại."
-        now_playing = await self.state.get_now_playing()
-        if now_playing:
-            return "▶️ Đang đọc tin rồi — không cần bật lại."
+        # [v0.6.10] Trước khi tin vào cờ nội bộ (is_playing_music/
+        # now_playing), kiểm tra THẬT xem call có còn sống không — nếu
+        # bro lỡ tay tắt "Phát trực tiếp" từ chính userbot, các cờ này
+        # KHÔNG có cơ hội tự dọn (không có on_stream_end nào fire), dẫn
+        # tới treo sai "tưởng vẫn đang phát" mãi mãi, bấm nút cũng vô
+        # dụng — xem CHANGELOG [0.6.10] (bug bro báo, đã tái hiện bằng
+        # test trước khi fix).
+        if await self.voice.is_in_call(self.channel_id):
+            if self.is_playing_music:
+                return "🎵 Đang phát nhạc nền rồi — không cần bật lại."
+            now_playing = await self.state.get_now_playing()
+            if now_playing:
+                return "▶️ Đang đọc tin rồi — không cần bật lại."
+        else:
+            log.info(f"[{self.channel_id}] cmd_reconnect(): call thực sự đã bị đóng "
+                     f"(dù cờ nội bộ có thể vẫn còn treo) — dọn state cũ trước khi rejoin.")
         try:
-            if await self._play_background_music():
-                return "🎵 Đã bật lại 'Phát trực tiếp' — đang phát nhạc nền chờ tin mới."
-            await self.voice.join_silent(self.channel_id, seconds=60.0)
-            return "✅ Đã bật lại 'Phát trực tiếp' — mọi người bấm 'Tham gia' nghe được rồi."
+            tail = await self._rejoin()
+            return f"✅ Đã bật lại 'Phát trực tiếp' — {tail}"
         except Exception as e:
             return f"⚠️ Không bật lại được: {e}"
+
+    async def _rejoin(self) -> str:
+        """[v0.6.10] Dọn sạch state cũ (now_playing/_playing_music/prefetch/
+        idle-debounce — những cờ có thể đang treo sai nếu call vừa bị đóng
+        ngoài ý muốn) rồi rejoin lại voice chat. Dùng chung cho cả
+        cmd_reconnect() (bro bấm tay) và on_call_ended() (tự động khi
+        pytgcalls báo call vừa bị đóng ngoài ý muốn)."""
+        self._playing_music = False
+        await self.state.set_now_playing(None)
+        self._cancel_chunk_prefetch()
+        if self._idle_debounce_task and not self._idle_debounce_task.done():
+            self._idle_debounce_task.cancel()
+        self._idle_debounce_task = None
+        self._idle = False
+        self._was_playing_before_idle = False
+
+        if await self._play_background_music():
+            return "đang phát nhạc nền chờ tin mới."
+        await self.voice.join_silent(self.channel_id, seconds=60.0)
+        return "đang chờ (im lặng) — mọi người bấm 'Tham gia' nghe được rồi."
+
+    async def on_call_ended(self) -> None:
+        """[v0.6.10] pytgcalls báo voice chat của channel này vừa bị đóng
+        NGOÀI Ý MUỐN (bị kick/discard/CLOSED_VOICE_CHAT — ví dụ bro lỡ tay
+        tắt "Phát trực tiếp" từ chính userbot). KHÔNG gọi khi chính code
+        mình chủ động rời qua cmd_stop()/cmd_skip() (VoiceManager tự lọc
+        qua _expected_leave, xem voice_manager.py). Tự dọn state + tự
+        rejoin ngay, không cần đợi bro bấm nút."""
+        log.warning(f"[{self.channel_id}] Voice chat vừa bị đóng ngoài ý muốn — tự rejoin lại...")
+        try:
+            tail = await self._rejoin()
+            log.info(f"[{self.channel_id}] Tự rejoin OK — {tail}")
+            if self._notify:
+                await self._notify(f"⚠️ Voice chat kênh {self.channel_id} vừa bị đóng ngoài ý "
+                                    f"muốn — đã tự bật lại 'Phát trực tiếp', {tail}")
+        except Exception as e:
+            log.error(f"[{self.channel_id}] Tự rejoin THẤT BẠI: {e}")
+            if self._notify:
+                await self._notify(f"⚠️ Voice chat kênh {self.channel_id} bị đóng ngoài ý muốn "
+                                    f"và tự rejoin THẤT BẠI: {e} — cần bấm 'Bật lại Phát trực tiếp' thủ công.")
 
     async def cmd_status(self) -> str:
         mode = await self.state.get_mode()

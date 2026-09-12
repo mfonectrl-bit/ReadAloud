@@ -24,6 +24,7 @@ class ChannelManager:
         self._panel_refresh_cb = None
         self.voice.set_stream_end_callback(self._on_stream_end)
         self.voice.set_listener_change_callback(self._on_listener_change)
+        self.voice.set_call_ended_callback(self._on_call_ended)
 
     def set_panel_refresh_cb(self, cb) -> None:
         """Gắn callback async(channel_id) dùng để tự edit lại panel /menu
@@ -47,6 +48,14 @@ class ChannelManager:
         engine = self._engines.get(channel_id)
         if engine:
             await engine.on_listener_change(has_listener)
+
+    async def _on_call_ended(self, channel_id: int) -> None:
+        """[v0.6.10] VoiceManager báo voice chat vừa bị đóng NGOÀI Ý MUỐN
+        (bị kick, tắt "Phát trực tiếp" từ chính userbot...) — chuyển tiếp
+        cho đúng NewsEngine để tự dọn state cũ + tự rejoin ngay."""
+        engine = self._engines.get(channel_id)
+        if engine:
+            await engine.on_call_ended()
 
     def get_or_create(self, channel_id: int, notify_cb=None) -> NewsEngine:
         engine = self._engines.get(channel_id)

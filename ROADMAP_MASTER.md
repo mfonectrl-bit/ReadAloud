@@ -1,5 +1,23 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-12 (v0.6.10 — fix auto-reconnect + tự phát hiện call bị đóng)
+
+- [ ] 🔴 Deploy v0.6.10, thử lỡ tay tắt "Phát trực tiếp" bằng chính
+      account userbot — xác nhận: (1) banner TỰ bật lại sau vài giây,
+      KHÔNG cần bấm gì; (2) có nhận được DM báo "Voice chat kênh ... vừa
+      bị đóng ngoài ý muốn — đã tự bật lại..."; (3) nếu vẫn còn tin trong
+      hàng đợi thì kiểm tra tiếp có đọc lại bình thường không (sau khi
+      rejoin xong không tự đọc tiếp queue, chỉ lên banner — hỏi lại bro
+      nếu muốn tự đọc tiếp luôn thì cần mở rộng thêm).
+- [ ] 🔴 Sau khi test tự động ở trên xong, thử bấm nút "🔄 Bật lại Phát
+      trực tiếp" thủ công trong 1 trường hợp khác (mất mạng userbot rồi
+      có lại chẳng hạn) — xác nhận nút vẫn hoạt động đúng.
+- [ ] 🔴 QUAN TRỌNG: thử `/stop` và `/skip` như bình thường vài lần —
+      xác nhận KHÔNG bị tự động rejoin lại ngay sau đó (đây là rủi ro
+      chính của cơ chế mới nếu `_expected_leave` có bug — xem CHANGELOG
+      [0.6.10]). Nếu thấy banner tự bật lại ngay sau `/stop` dù không
+      muốn — báo ngay, đây sẽ là bug nghiêm trọng cần rollback gấp.
+
 ## Rà soát 2026-09-12 (v0.6.9 — giữ cache nhạc nền)
 
 - [ ] 🔴 Deploy v0.6.9, restart app 1–2 lần, để hàng đợi tin rỗng → phát

@@ -28,11 +28,12 @@ import asyncio
 import hashlib
 import os
 import tempfile
+import time
 import wave
 from typing import Callable, Optional
 
 from pytgcalls import PyTgCalls, filters as pytgcalls_filters
-from pytgcalls.types import MediaStream, GroupCallConfig, GroupCallParticipant
+from pytgcalls.types import MediaStream, GroupCallConfig, GroupCallParticipant, ChatUpdate
 from pytgcalls.types.raw import AudioParameters
 
 import config
@@ -72,6 +73,21 @@ StreamEndCallback = Callable[[int], "asyncio.Future"]
 # tự xuất hiện trong danh sách participants với user_id == channel_id.
 ListenerChangeCallback = Callable[[int, bool], "asyncio.Future"]
 
+# [v0.6.10] Callback signature: async def on_call_ended(channel_id: int) -> None
+# Gọi khi voice chat của channel_id bị đóng NGOÀI Ý MUỐN (bị kick, bị đóng
+# "Phát trực tiếp" từ chính userbot, call bị discard...) — KHÔNG gọi khi
+# chính code mình chủ động rời qua VoiceManager.stop()/stop_all() (xem
+# _expected_leave bên dưới). Dùng để tự rejoin lại banner mà không cần
+# đợi bro bấm nút — xem NewsEngine.on_call_ended().
+CallEndedCallback = Callable[[int], "asyncio.Future"]
+
+# Khoảng thời gian (giây) TÍNH TỪ LÚC gọi VoiceManager.stop() — nếu event
+# "call đã kết thúc" từ pytgcalls đến trong khoảng này thì coi là HỆ QUẢ
+# của chính lệnh stop() đó (VD /stop, /skip đều gọi stop() rồi rejoin ngay
+# sau), KHÔNG phải bị đóng ngoài ý muốn — bỏ qua, không auto-rejoin. Quá
+# khoảng này mới coi là thật sự ngoài ý muốn.
+_EXPECTED_LEAVE_WINDOW_S = 5.0
+
 
 class VoiceManagerError(Exception):
     pass
@@ -98,6 +114,11 @@ class VoiceManager:
         # destroyed but it is pending" — xem CHANGELOG [0.6.2]).
         self._seed_tasks: dict[int, "asyncio.Task"] = {}
 
+        # [v0.6.10] channel_id -> timestamp lúc CHÍNH mình chủ động gọi
+        # stop() — xem _EXPECTED_LEAVE_WINDOW_S + _handle_call_ended().
+        self._expected_leave: dict[int, float] = {}
+        self._on_call_ended: Optional[CallEndedCallback] = None
+
     async def _resolve_join_as(self, channel_id: int):
         """Resolve channel_id (int) → InputPeer để truyền vào GroupCallConfig.
         py-tgcalls 3.0.x KHÔNG chấp nhận raw int cho join_as — trace thật
@@ -117,6 +138,21 @@ class VoiceManager:
 
     def set_listener_change_callback(self, cb: ListenerChangeCallback) -> None:
         self._on_listener_change = cb
+
+    def set_call_ended_callback(self, cb: CallEndedCallback) -> None:
+        self._on_call_ended = cb
+
+    async def is_in_call(self, channel_id: int) -> bool:
+        """[v0.6.10] Kiểm tra THẬT (đọc trực tiếp từ pytgcalls, không dựa
+        vào cờ nội bộ như now_playing/_playing_music — những cờ này CÓ
+        THỂ bị treo sai nếu call bị đóng ngoài ý muốn, xem CHANGELOG) xem
+        userbot có đang thật sự tham gia voice chat của channel_id không."""
+        try:
+            active = await self._app.group_calls
+        except Exception as e:
+            log.warning(f"[{channel_id}] Không kiểm tra được trạng thái call: {e}")
+            return False
+        return channel_id in active
 
     def has_listener(self, channel_id: int) -> bool:
         """True nếu hiện đang có >=1 người nghe THẬT (không tính userbot)."""
@@ -148,6 +184,27 @@ class VoiceManager:
                            | GroupCallParticipant.Action.KICKED):
                 await self._update_listener_state(channel_id, user_id, joined=False)
             # Action.UPDATED (đổi mic/video/...) không ảnh hưởng có-nghe-hay-không.
+
+        @self._app.on_update(pytgcalls_filters.chat_update(ChatUpdate.Status.LEFT_CALL))
+        async def _handle_call_ended(_client, update):
+            channel_id = update.chat_id
+            ts = self._expected_leave.pop(channel_id, None)
+            if ts is not None and (time.time() - ts) < _EXPECTED_LEAVE_WINDOW_S:
+                # Hệ quả của chính mình gọi stop() (VD /stop, /skip) —
+                # KHÔNG phải bị đóng ngoài ý muốn, bỏ qua.
+                return
+            log.warning(f"[{channel_id}] Voice chat bị đóng NGOÀI Ý MUỐN "
+                        f"(status={update.status}) — dọn state cũ + báo callback tự rejoin.")
+            self._cleanup_temp_file(channel_id)
+            self._listeners.pop(channel_id, None)
+            old_seed = self._seed_tasks.pop(channel_id, None)
+            if old_seed and not old_seed.done():
+                old_seed.cancel()
+            if self._on_call_ended:
+                try:
+                    await self._on_call_ended(channel_id)
+                except Exception as e:
+                    log.error(f"[{channel_id}] Lỗi callback on_call_ended: {e}")
 
         await self._app.start()
         self._started = True
@@ -276,6 +333,7 @@ class VoiceManager:
             await self._app.play(channel_id, stream, config=cfg)
             log.info(f"[{channel_id}] Đang phát ({len(pcm_bytes)} bytes PCM).")
             self._seed_listener_snapshot(channel_id)
+            self._expected_leave.pop(channel_id, None)   # [v0.6.10] rejoin OK, dọn cờ chờ cũ (nếu có)
         except Exception as e:
             self._cleanup_temp_file(channel_id)
             raise VoiceManagerError(
@@ -357,6 +415,7 @@ class VoiceManager:
                 await self._app.play(channel_id, stream, config=cfg)
                 log.info(f"[{channel_id}] Đang phát file nhạc nền: {os.path.basename(file_path)} (volume: {int(volume * 100)}%)")
                 self._seed_listener_snapshot(channel_id)
+                self._expected_leave.pop(channel_id, None)   # [v0.6.10] rejoin OK, dọn cờ chờ cũ (nếu có)
             except Exception as e:
                 raise VoiceManagerError(
                     f"Không phát được file nhạc nền '{file_path}' vào channel {channel_id}: {e}"
@@ -387,6 +446,9 @@ class VoiceManager:
         old_seed = self._seed_tasks.pop(channel_id, None)
         if old_seed and not old_seed.done():
             old_seed.cancel()
+        # [v0.6.10] Đánh dấu đây là lần rời CHỦ ĐỘNG — xem _EXPECTED_LEAVE_WINDOW_S
+        # + _handle_call_ended() (tránh tự rejoin nhầm ngay sau /stop, /skip).
+        self._expected_leave[channel_id] = time.time()
         try:
             await self._app.leave_call(channel_id)
         except Exception as e:
