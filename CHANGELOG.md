@@ -2,6 +2,69 @@
 
 ---
 
+## [0.6.5] — 2026-09-12 — Fix khựng-rồi-tua-nhanh: pytgcalls tự resample ngược lên 48kHz bất kể file mình đã hạ rate
+
+### Yêu cầu
+Bro báo: đã hạ `PYTGCALLS_RATE` từ 48000Hz xuống 24000Hz để giảm tải
+CPU nhưng hiện tượng khựng tiếng rồi chạy dồn dập như tua nhanh vẫn
+xảy ra thường xuyên, không cải thiện chút nào.
+
+### Nguyên nhân (verify bằng đọc source thật `py-tgcalls==3.0.0rc3` +
+`ntgcalls==3.0.0rc2`, đúng bản pin trong `requirements.txt`, không đoán)
+- `core/voice_manager.py` gọi `MediaStream(path)` ở CẢ 2 chỗ
+  (`play_pcm()` và `play_file()`) mà KHÔNG truyền `audio_parameters`.
+- Đọc `pytgcalls/types/stream/media_stream.py`: mặc định
+  `audio_parameters = AudioQuality.HIGH`, và `AudioQuality.HIGH =
+  (48000, 2)` (48kHz/stereo) — hard-code trong thư viện.
+- Đọc `pytgcalls/ffmpeg.py`: pytgcalls tự spawn **1 tiến trình ffmpeg
+  RIÊNG của nó** (hoàn toàn tách biệt, không liên quan gì tới
+  `convert_file_to_wav48k()` của mình ở `core/audio_convert.py`) đọc
+  lại file mình đưa vào, luôn ép `-ar <bitrate> -ac <channels>` theo
+  đúng `audio_parameters` đang set — BẤT KỂ file input đã sẵn đúng rate
+  hay chưa — trước khi đưa PCM vào NTgCalls mã hoá Opus gửi lên WebRTC.
+- **Hệ quả:** hạ `PYTGCALLS_RATE` xuống 24000 chỉ có tác dụng ở file
+  `.wav` tạm mình tự tạo ra (đúng là 24kHz thật). Nhưng lúc PHÁT,
+  pytgcalls lại tự đọc lại file 24kHz đó rồi **upsample NGƯỢC lên
+  48kHz/stereo** (vì mặc định HIGH) trước khi mã hoá — tốn CPU y hệt
+  (thậm chí hơn, vì phải upsample) như chưa hề hạ rate. Đây là lý do
+  chính xác vì sao hạ rate mà hiện tượng khựng/tua nhanh không đổi.
+
+### Thay đổi
+- `core/voice_manager.py`:
+  - Import thêm `AudioParameters` từ `pytgcalls.types.raw` (KHÔNG export
+    ở `pytgcalls.types` top-level — đã verify đường import đúng bằng
+    cách cài thật package rồi thử import).
+  - Thêm hằng số module-level `_STREAM_AUDIO_PARAMS = AudioParameters(
+    bitrate=PYTGCALLS_RATE, channels=PYTGCALLS_CHANNELS)` — dùng đúng
+    2 hằng số đã có sẵn ở `core/audio_convert.py`, đảm bảo LUÔN khớp
+    giữa bước convert nội bộ và audio_parameters thật truyền cho
+    pytgcalls, tránh lệch nhau về sau nếu đổi `PYTGCALLS_RATE`.
+  - Truyền `audio_parameters=_STREAM_AUDIO_PARAMS` vào `MediaStream(...)`
+    ở CẢ 2 chỗ: `play_pcm()` (đọc tin) và `play_file()` (nhạc nền).
+  - Theo bro xác nhận: giữ nguyên 24000Hz/2 kênh (stereo) — khớp đúng
+    cấu hình hiện tại, không đổi số kênh.
+
+### Verify
+- Compile sạch `core/voice_manager.py`.
+- Cài đúng bản `py-tgcalls==3.0.0rc3` + `ntgcalls==3.0.0rc2` (đúng pin
+  trong `requirements.txt`) trong sandbox, import
+  `from pytgcalls.types.raw import AudioParameters` và khởi tạo
+  `MediaStream(path, audio_parameters=AudioParameters(bitrate=24000,
+  channels=2))` thật — không lỗi, thuộc tính `_audio_parameters.bitrate
+  == 24000`, `.channels == 2` đúng như truyền vào.
+- Diff chỉ đúng phạm vi 2 lời gọi `MediaStream` + import/hằng số liên
+  quan, không đụng logic khác.
+- 🔴 CHƯA có log Railway thật SAU khi deploy bản này — cần bro nghe thử
+  xem hiện tượng khựng-tua-nhanh có giảm/hết hẳn không. Đây là fix
+  trúng đúng điểm nghẽn CPU thật (pytgcalls tự ffmpeg + NTgCalls mã hoá
+  Opus ở mức pytgcalls THẬT SỰ dùng, không phải ở bước convert nội bộ
+  vô nghĩa như trước), nhưng KHÔNG cam kết hết 100% vì Railway
+  Free/Hobby vẫn là CPU thấp/shared (đã ghi nhận nghi vấn từ ROADMAP
+  trước) — nếu vẫn còn sau bản này, bước tiếp theo là kiểm tra cgroup
+  CPU throttling thật (`cat /sys/fs/cgroup/cpu.stat`, xem `nr_throttled`/
+  `throttled_time` có tăng đúng lúc bị khựng không) hoặc cân nhắc nâng
+  plan Railway.
+
 ## [0.6.4] — 2026-09-12 — Bỏ `BGMUSIC_URLS`, đọc link nhạc trực tiếp từ kênh Telegram (live, không cần restart)
 
 ### Yêu cầu

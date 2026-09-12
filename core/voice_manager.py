@@ -33,12 +33,27 @@ from typing import Callable, Optional
 
 from pytgcalls import PyTgCalls, filters as pytgcalls_filters
 from pytgcalls.types import MediaStream, GroupCallConfig, GroupCallParticipant
+from pytgcalls.types.raw import AudioParameters
 
 import config
 from core.audio_convert import PYTGCALLS_RATE, PYTGCALLS_CHANNELS, convert_file_to_wav48k
 from logger import get_logger
 
 log = get_logger("voice_manager")
+
+# [v0.6.5] BẮT BUỘC truyền audio_parameters này vào MỌI MediaStream(...) —
+# nếu không, pytgcalls tự dùng mặc định AudioQuality.HIGH = (48000Hz, 2
+# kênh) BẤT KỂ file .wav mình đưa vào đã convert sẵn đúng PYTGCALLS_RATE
+# hay chưa (verify bằng đọc source thật `pytgcalls/types/stream/
+# media_stream.py` + `pytgcalls/ffmpeg.py` — pytgcalls tự spawn 1 tiến
+# trình ffmpeg RIÊNG của nó đọc lại file, luôn ép -ar/-ac theo
+# audio_parameters trước khi đưa vào NTgCalls mã hoá Opus, hoàn toàn
+# TÁCH BIỆT với bước convert nội bộ của mình ở audio_convert.py). Thiếu
+# dòng này thì việc hạ PYTGCALLS_RATE xuống 24000 chỉ có tác dụng ở file
+# .wav tạm mình tạo ra, còn lúc phát pytgcalls vẫn tự upsample ngược lên
+# 48kHz/stereo — tốn CPU y hệt (thậm chí hơn) như chưa hề hạ rate, không
+# giảm được tình trạng khựng/tua nhanh khi CPU host bị nghẽn.
+_STREAM_AUDIO_PARAMS = AudioParameters(bitrate=PYTGCALLS_RATE, channels=PYTGCALLS_CHANNELS)
 
 # Cache file nhạc nền ĐÃ áp volume — dùng chung thư mục cache với
 # core/background_music.py ("/tmp/bgmusic_cache") vì thư mục này đã được
@@ -247,7 +262,7 @@ class VoiceManager:
             wf.writeframes(pcm_bytes)
         self._active_files[channel_id] = path
 
-        stream = MediaStream(path)
+        stream = MediaStream(path, audio_parameters=_STREAM_AUDIO_PARAMS)
 
         try:
             # [VERIFY] Chữ ký play()/join_as có thể khác theo version pytgcalls
@@ -331,7 +346,7 @@ class VoiceManager:
                 volume = config.BGMUSIC_VOLUME
 
             play_path = await self._get_volume_adjusted_file(file_path, volume)
-            stream = MediaStream(play_path)
+            stream = MediaStream(play_path, audio_parameters=_STREAM_AUDIO_PARAMS)
 
             try:
                 # py-tgcalls 3.0.x: join_as PHẢI là InputPeer thật, không phải

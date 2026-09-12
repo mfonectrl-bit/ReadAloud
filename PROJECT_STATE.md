@@ -1,25 +1,47 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-12
-**Current version:** v0.6.4 — Bỏ `BGMUSIC_URLS`, đọc link nhạc trực
-tiếp từ kênh Telegram (live, không cần restart). Trước bản này, nhạc
-nền lấy từ 2 nguồn: kênh Telegram (file audio) + biến env `BGMUSIC_URLS`
-(link cấu hình cứng, đổi/thêm phải redeploy) — bro thấy bất tiện vì
-phải quản lý nhạc ở 2 nơi. Giờ CHỈ CÒN 1 nguồn duy nhất:
-`BGMUSIC_TELEGRAM_CHANNEL`, đọc CẢ file audio đính kèm LẪN link nhạc
-dán trực tiếp trong nội dung tin (1 tin nhiều link hay 1 tin 1 link đều
-được, tự dò bằng regex, không ép format). Quét baseline lúc khởi động
-(như cũ, tối đa 500 tin gần nhất) SAU ĐÓ tự đăng ký live listener
-(Telethon `NewMessage`) để nhận file/link đăng thêm NGAY LẬP TỨC —
-không cần restart/redeploy nữa. Đã verify bằng test giả lập (mock
-Telethon client + HTTP + ffmpeg convert): quét baseline đúng, live
-listener bắt tin mới + dedup đúng, round-robin đủ vòng không lặp, cache
-không tải lại file đã có. Đã xoá sạch `BGMUSIC_URLS` khỏi
-`config.py`/`.env.example`, rà lại toàn bộ codebase không còn nơi nào
-tham chiếu biến/hàm cũ. 🔴 CHƯA có log Railway thật SAU khi deploy bản
-này — cần bro xác nhận: xoá `BGMUSIC_URLS` khỏi env Railway (không còn
-dùng), đăng thử 1 link nhạc mới vào kênh nhạc mà KHÔNG restart app,
-nghe xem có phát bài đó không. Xem CHANGELOG [0.6.4].
+**Current version:** v0.6.5 — Fix khựng-rồi-tua-nhanh: pytgcalls tự
+resample ngược lên 48kHz/stereo bất kể file mình đã hạ rate. Nguyên
+nhân (verify bằng đọc source thật `py-tgcalls==3.0.0rc3` +
+`ntgcalls==3.0.0rc2`): `MediaStream(path)` trong `core/voice_manager.py`
+không truyền `audio_parameters` → pytgcalls mặc định `AudioQuality.HIGH
+= (48000, 2)`, tự spawn 1 tiến trình ffmpeg RIÊNG (tách biệt hoàn toàn
+khỏi bước convert nội bộ ở `audio_convert.py`) đọc lại file rồi ép về
+đúng 48kHz/stereo trước khi mã hoá Opus — nên việc hạ `PYTGCALLS_RATE`
+xuống 24000 trước đây KHÔNG có tác dụng thật ở bước phát, chỉ đúng ở
+file `.wav` tạm tự tạo. Fix: truyền thẳng
+`audio_parameters=AudioParameters(bitrate=PYTGCALLS_RATE,
+channels=PYTGCALLS_CHANNELS)` vào `MediaStream(...)` ở cả `play_pcm()`
+và `play_file()`, giữ nguyên 24000Hz/2 kênh (stereo) theo bro xác nhận.
+Đã verify import + khởi tạo `MediaStream` với `audio_parameters` thật
+bằng cách cài đúng bản package trong sandbox — chạy được, giá trị đúng
+như truyền vào. 🔴 CHƯA có log Railway thật SAU khi deploy — cần bro
+nghe thử xem hiện tượng khựng/tua nhanh có giảm/hết không (đây là fix
+trúng đúng điểm nghẽn CPU thật, nhưng không cam kết hết 100% vì Railway
+Free/Hobby vẫn CPU thấp/shared — nếu còn, bước tiếp theo là kiểm tra
+cgroup throttling thật qua `/sys/fs/cgroup/cpu.stat` hoặc nâng plan).
+Xem CHANGELOG [0.6.5].
+
+**Trước đó (v0.6.4):** — Bỏ `BGMUSIC_URLS`, đọc link nhạc trực tiếp
+từ kênh Telegram (live, không cần restart). Trước bản này, nhạc nền lấy
+từ 2 nguồn: kênh Telegram (file audio) + biến env `BGMUSIC_URLS` (link
+cấu hình cứng, đổi/thêm phải redeploy) — bro thấy bất tiện vì phải quản
+lý nhạc ở 2 nơi. Giờ CHỈ CÒN 1 nguồn duy nhất: `BGMUSIC_TELEGRAM_CHANNEL`,
+đọc CẢ file audio đính kèm LẪN link nhạc dán trực tiếp trong nội dung
+tin (1 tin nhiều link hay 1 tin 1 link đều được, tự dò bằng regex,
+không ép format). Quét baseline lúc khởi động (như cũ, tối đa 500 tin
+gần nhất) SAU ĐÓ tự đăng ký live listener (Telethon `NewMessage`) để
+nhận file/link đăng thêm NGAY LẬP TỨC — không cần restart/redeploy nữa.
+Đã verify bằng test giả lập (mock Telethon client + HTTP + ffmpeg
+convert): quét baseline đúng, live listener bắt tin mới + dedup đúng,
+round-robin đủ vòng không lặp, cache không tải lại file đã có. Đã xoá
+sạch `BGMUSIC_URLS` khỏi `config.py`/`.env.example`, rà lại toàn bộ
+codebase không còn nơi nào tham chiếu biến/hàm cũ. 🔴 CHƯA có log
+Railway thật SAU khi deploy bản này — cần bro xác nhận: xoá
+`BGMUSIC_URLS` khỏi env Railway (không còn dùng), đăng thử 1 link nhạc
+mới vào kênh nhạc mà KHÔNG restart app, nghe xem có phát bài đó không.
+Xem CHANGELOG [0.6.4].
 
 **Trước đó (v0.6.3):** — Tự pause/resume khi vắng người nghe (tiết
 kiệm tài nguyên). Cơ chế: dùng event `filters.call_participant()` +

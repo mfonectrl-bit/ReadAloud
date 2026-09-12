@@ -2,6 +2,18 @@
 
 ## Rà soát 2026-09-12
 
+- [ ] 🔴 Deploy v0.6.5, nghe thử nhiều lượt (cả lúc đọc tin lẫn lúc phát
+      nhạc nền) xem hiện tượng khựng-rồi-tua-nhanh có giảm hẳn/hết hẳn
+      không (fix truyền đúng `audio_parameters` cho `MediaStream` thay
+      vì để pytgcalls tự resample ngược lên 48kHz — xem CHANGELOG
+      [0.6.5]).
+- [ ] 🔴 Nếu SAU v0.6.5 vẫn còn khựng/tua nhanh: kiểm tra cgroup CPU
+      throttling thật trên Railway — SSH/shell vào container chạy
+      `cat /sys/fs/cgroup/cpu.stat` (hoặc `cpu.stat` v1) đúng lúc đang
+      bị khựng, xem `nr_throttled`/`throttled_time` có tăng không. Nếu
+      có → xác nhận đúng do CPU quota bị giới hạn cứng ở tầng hosting,
+      cần nâng plan Railway (không phải lỗi code nữa).
+
 - [ ] 🔴 Deploy v0.6.4, xoá biến env `BGMUSIC_URLS` khỏi Railway (không
       còn được code dùng nữa — xem CHANGELOG [0.6.4]).
 - [ ] 🔴 Deploy v0.6.4, đăng thử 1 link nhạc mới (hoặc 1 file audio
