@@ -1,6 +1,16 @@
 # ROADMAP MASTER — News Voice Bot
 
-## Rà soát 2026-09-12
+## Rà soát 2026-09-12 (cập nhật sau v0.6.6)
+
+- [ ] 🔴 Deploy v0.6.6, nghe thử nhạc nền + chime ở `PYTGCALLS_RATE=41000`
+      (nâng từ 24000 vì bro báo âm thanh tối/đục sau fix 0.6.5) — xác
+      nhận: (1) nhạc trong/sáng hơn rõ rệt so với 24000, (2) chime 3 nốt
+      phát đúng tốc độ/tông (không còn bị trầm/chậm do bug desync
+      `sound_effects.py` cũ), (3) hiện tượng khựng/tua nhanh KHÔNG quay
+      lại ở rate mới (rủi ro chính khi nâng rate là tăng lại tải CPU).
+      Nếu còn giật/lắc → tự hạ `core/audio_convert.py` dòng 19 xuống
+      32000Hz (chỉ 1 dòng, mọi nơi khác tự đồng bộ theo) — xem CHANGELOG
+      [0.6.6].
 
 - [ ] 🔴 Deploy v0.6.5, nghe thử nhiều lượt (cả lúc đọc tin lẫn lúc phát
       nhạc nền) xem hiện tượng khựng-rồi-tua-nhanh có giảm hẳn/hết hẳn

@@ -2,6 +2,73 @@
 
 ---
 
+## [0.6.7] — 2026-09-12 — Dọn code: xoá stub rỗng prefetch_next() (background_music.py)
+
+### Yêu cầu
+Bro rà soát confirm: cơ chế prefetch nhạc nền đã bỏ hoàn toàn từ trước
+(pick_random() tải+convert đồng bộ, không buffer). Chỉ còn 1 hàm stub
+rỗng `prefetch_next()` giữ lại "để tương thích API cũ" nhưng không ai
+gọi — bro yêu cầu xoá cho sạch.
+
+### Thay đổi
+- `core/background_music.py`: xoá hàm `prefetch_next()` (return None,
+  không làm gì, 0 caller trong toàn repo — verify bằng grep).
+
+### Không đụng
+- `core/news_engine.py::_kick_off_prefetch()` — đây là prefetch CHUNK
+  VĂN BẢN kế tiếp của cùng 1 tin dài (TTS đoạn 2 khi đang phát đoạn 1),
+  KHÁC bản chất với prefetch nhạc nền đã bỏ. Bro xác nhận giữ nguyên vì
+  thực tế đọc tin dài ít bị khựng/dồn tiếng — không có bằng chứng nó gây
+  vấn đề CPU giống prefetch nhạc nền trước đây.
+
+### Verify
+- `py_compile` sạch `core/background_music.py`.
+- Grep toàn repo: `prefetch_next` không còn xuất hiện ở đâu nữa.
+
+---
+
+## [0.6.6] — 2026-09-12 — Nâng chất lượng âm thanh (24000Hz → 41000Hz) + fix desync rate ở sound_effects.py
+
+### Yêu cầu
+Bro báo: sau fix 0.6.5, hết khựng/tua nhanh nhưng nhạc nền nghe tối đi,
+không trong như trước. Nghi ngờ do rate 24000Hz.
+
+### Nguyên nhân
+- `PYTGCALLS_RATE=24000` (audio_convert.py) → Nyquist chỉ giữ tần số tới
+  12kHz, cắt hết dải treble nhạc nền (giọng đọc ít bị ảnh hưởng vì thoại
+  không có nhiều năng lượng trên 8kHz).
+- Phát hiện thêm bug đồng bộ: `core/sound_effects.py` tự khai báo
+  `PYTGCALLS_RATE = 48000` RIÊNG, không liên quan gì tới hằng số cùng tên
+  ở `audio_convert.py` (=24000). PCM tiếng "beng" sinh ra thật ở 48kHz,
+  nhưng `voice_manager.play_pcm()` lại ghi header WAV theo
+  `PYTGCALLS_RATE` import từ `audio_convert.py` (24000) — không quan tâm
+  data thực tế bao nhiêu Hz → tiếng chime bị phát chậm/trầm sai.
+
+### Thay đổi
+- `core/audio_convert.py` dòng 19: `PYTGCALLS_RATE` 24000 → **41000**
+  (nguồn DUY NHẤT cho toàn bộ project — điều chỉnh giá trị này là đủ,
+  không cần sửa nơi khác).
+- `core/sound_effects.py`: xoá hằng số `PYTGCALLS_RATE`/`PYTGCALLS_CHANNELS`
+  tự khai báo, import thẳng từ `core/audio_convert.py` thay thế → hết
+  desync, chime luôn phát đúng tốc độ dù `PYTGCALLS_RATE` đổi bao nhiêu.
+- `core/voice_manager.py`: KHÔNG đổi gì (đã import `PYTGCALLS_RATE` từ
+  `audio_convert.py` sẵn từ bản 0.6.5 → tự ăn theo giá trị mới).
+- Giọng đọc TTS (`config.TTS_SAMPLE_RATE=24000`, rate input từ Gemini) —
+  giữ nguyên theo yêu cầu bro, không đụng.
+
+### Verify
+- `python3 -m py_compile` sạch 4 file liên quan (audio_convert, sound_effects,
+  voice_manager, news_engine).
+- Import runtime thật: `sound_effects.PYTGCALLS_RATE == audio_convert.PYTGCALLS_RATE
+  == 41000` — confirm đồng bộ.
+- Grep toàn repo: chỉ còn ĐÚNG 1 chỗ khai báo literal `PYTGCALLS_RATE = <số>`
+  (audio_convert.py dòng 19), mọi nơi khác đều import.
+- 🔴 CHƯA có log Railway thật sau deploy — cần bro nghe thử ở 41000Hz,
+  nếu còn giật/lắc thì tự hạ xuống 32000Hz (chỉ cần sửa 1 dòng
+  `core/audio_convert.py` dòng 19).
+
+---
+
 ## [0.6.5] — 2026-09-12 — Fix khựng-rồi-tua-nhanh: pytgcalls tự resample ngược lên 48kHz bất kể file mình đã hạ rate
 
 ### Yêu cầu

@@ -288,7 +288,3 @@ class BackgroundMusicLibrary:
                 if path and os.path.exists(path):
                     return path
         return None
-
-    async def prefetch_next(self) -> Optional[str]:
-        """Giữ lại API cũ để tương thích (không làm gì cả)."""
-        return None

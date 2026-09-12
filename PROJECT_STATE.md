@@ -1,7 +1,35 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-12
-**Current version:** v0.6.5 — Fix khựng-rồi-tua-nhanh: pytgcalls tự
+**Current version:** v0.6.7 — Dọn code: xoá stub rỗng `prefetch_next()`
+ở `core/background_music.py` (0 caller trong repo, cơ chế prefetch nhạc
+nền đã bỏ hoàn toàn từ trước, hàm này chỉ còn là xác chết `return None`).
+Không đụng `core/news_engine.py::_kick_off_prefetch()` (prefetch CHUNK
+văn bản kế tiếp của cùng 1 tin dài — KHÁC bản chất, bro xác nhận giữ
+nguyên vì thực tế ít gây khựng). Xem CHANGELOG [0.6.7].
+
+**Trước đó (v0.6.6):** — Nâng chất lượng âm thanh (24000Hz →
+41000Hz) + fix desync rate ở `core/sound_effects.py`. Sau fix 0.6.5 hết
+khựng/tua nhanh nhưng nhạc nền nghe tối/đục do `PYTGCALLS_RATE=24000`
+(Nyquist cắt hết treble trên 12kHz). Nâng `PYTGCALLS_RATE`
+(`core/audio_convert.py` dòng 19) lên **41000** — đây là nguồn DUY NHẤT
+cho toàn bộ project, `voice_manager.py` đã import sẵn từ 0.6.5 nên tự ăn
+theo, không cần sửa thêm. Đồng thời fix bug đồng bộ phát hiện thêm:
+`core/sound_effects.py` trước đây tự khai báo `PYTGCALLS_RATE=48000`
+RIÊNG (không liên quan hằng số cùng tên ở audio_convert.py) — PCM chime
+sinh thật ở 48kHz nhưng `play_pcm()` ghi header WAV theo rate của
+audio_convert.py (24000) → phát sai tốc độ/tông; đã sửa thành import
+thẳng từ `audio_convert.py`. Giọng đọc TTS (`config.TTS_SAMPLE_RATE`,
+rate INPUT từ Gemini) giữ nguyên 24000Hz theo yêu cầu bro — không liên
+quan tới `PYTGCALLS_RATE` (rate OUTPUT khi phát vào voice chat). Đã
+verify: compile sạch, import runtime confirm
+`sound_effects.PYTGCALLS_RATE == audio_convert.PYTGCALLS_RATE == 41000`,
+grep toàn repo chỉ còn đúng 1 chỗ khai báo literal. 🔴 CHƯA có log Railway
+thật sau deploy — cần bro nghe thử ở 41000Hz; nếu còn giật/lắc CPU, tự hạ
+xuống 32000Hz (chỉ sửa 1 dòng `core/audio_convert.py` dòng 19). Xem
+CHANGELOG [0.6.6].
+
+**Trước đó (v0.6.5):** — Fix khựng-rồi-tua-nhanh: pytgcalls tự
 resample ngược lên 48kHz/stereo bất kể file mình đã hạ rate. Nguyên
 nhân (verify bằng đọc source thật `py-tgcalls==3.0.0rc3` +
 `ntgcalls==3.0.0rc2`): `MediaStream(path)` trong `core/voice_manager.py`
