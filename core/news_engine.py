@@ -155,11 +155,6 @@ class NewsEngine:
         self._prefetch_task = None
 
     def _cancel_inflight_prefetch_only(self) -> None:
-        """[v0.6.3] Giống _cancel_chunk_prefetch() nhưng GIỮ NGUYÊN
-        self._chunk_queue (các đoạn text còn lại của tin đang đọc dở) —
-        chỉ huỷ task TTS đang bay cho đoạn kế tiếp, để không tốn API Gemini
-        vô ích lúc chưa ai nghe. Lúc có người vào lại, _kick_off_prefetch()
-        sẽ tự chạy lại TTS cho đúng đoạn kế đó (không mất nội dung)."""
         if self._prefetch_task and not self._prefetch_task.done():
             self._prefetch_task.cancel()
         self._prefetch_task = None
@@ -186,8 +181,12 @@ class NewsEngine:
                     self.tts.synthesize_chunk_live(text_chunk, voice=voice, accent=accent),
                     timeout=35.0,
                 )
+            except asyncio.CancelledError:
+                raise
             except Exception as e2:
                 raise TTSError(f"TTS timeout/fail REST+Live: {e2}") from e2
+        except asyncio.CancelledError:
+            raise
         return await pcm_to_pytgcalls(raw_pcm, speed=speed)
 
     # ── Chuẩn bị (TTS đoạn đầu + convert) 1 tin, KHÔNG phát ─────────────
@@ -672,3 +671,14 @@ class NewsEngine:
                 if self._chunk_queue and not self._prefetch_task:
                     self._kick_off_prefetch()
         self._was_playing_before_idle = False
+        
+    async def close(self) -> None:
+        """Dọn dẹp triệt để các background task trước khi shutdown."""
+        self._cancel_chunk_prefetch()
+        if self._idle_debounce_task and not self._idle_debounce_task.done():
+            self._idle_debounce_task.cancel()
+            try:
+                await self._idle_debounce_task
+            except asyncio.CancelledError:
+                pass
+        self._idle_debounce_task = None
