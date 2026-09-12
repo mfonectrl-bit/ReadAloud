@@ -2,6 +2,82 @@
 
 ---
 
+## [0.6.3] — 2026-09-12 — Tự pause/resume khi vắng người nghe (tiết kiệm tài nguyên)
+
+### Yêu cầu
+Bro muốn: khi không còn ai đang nghe voice chat (trừ chính userbot), toàn
+bộ hoạt động ngầm dừng lại để tiết kiệm tài nguyên — nhưng KHÔNG bao giờ
+tắt banner "Phát trực tiếp". Chỉ tạm dừng (pause) tới khi có người bấm
+"Tham gia" nghe lại thì tự chạy tiếp.
+
+### Cơ chế phát hiện người nghe (verify qua đọc source `py-tgcalls==3.0.0rc3`
+cài thật trong sandbox, không đoán)
+- `PyTgCalls` có sẵn event `filters.call_participant()` bắn
+  JOINED/LEFT/KICKED/UPDATED mỗi khi participant trong call thay đổi
+  (`update.chat_id`, `update.participant.user_id`, `update.action`), và
+  method `get_participants(chat_id)` để lấy snapshot hiện tại.
+- **Vấn đề then chốt:** vì `play_pcm()`/`play_file()` luôn gọi
+  `join_as_channel=True` (join dưới danh nghĩa channel, không phải tài
+  khoản cá nhân — xem `voice_manager.py`), chính userbot CŨNG xuất hiện
+  trong danh sách participants. Đọc source
+  `pytgcalls/methods/internal/handle_mtproto_updates.py` xác nhận: khi
+  join_as là 1 channel, participant tương ứng với chính mình có
+  `user_id` được chuẩn hoá đúng theo công thức
+  `-1000000000000 - channel.id` — TRÙNG với biến `channel_id` mà code
+  đang dùng ở khắp nơi. Vậy lọc "chính mình" chỉ cần so sánh
+  `participant.user_id == channel_id`, không cần biết `me.id` của userbot.
+
+### Thay đổi
+- `core/voice_manager.py`: thêm tracking `_listeners: dict[channel_id ->
+  set(user_id)]`, cập nhật qua event `call_participant()` (lọc bỏ chính
+  userbot theo công thức trên), cộng thêm `refresh_listeners()` +
+  `_seed_listener_snapshot()` để lấy đúng số người đang nghe NGAY sau khi
+  vừa join (phòng trường hợp restart/redeploy vào lại 1 call đã sẵn có
+  người nghe từ trước — event JOINED không tự bắn lại cho người đã ở
+  trong call từ trước). Task seed có giữ reference trong
+  `self._seed_tasks` — tránh lặp lại đúng bug GC task ở CHANGELOG [0.6.2].
+  Thêm callback `set_listener_change_callback(cb)` báo
+  `(channel_id, has_listener)` mỗi khi trạng thái rỗng<->không rỗng đổi
+  thật sự (không báo vặt mỗi lần join/leave nếu vẫn còn người khác).
+- `core/channel_manager.py`: nối callback trên tới đúng `NewsEngine` của
+  channel đó (giống cách `_on_stream_end` đã làm).
+- `core/news_engine.py`: thêm `on_listener_change(has_listener)`:
+  - Hết người nghe → KHÔNG pause ngay, chờ debounce **15 giây** (xác nhận
+    với bro, để chịu được rớt mạng chập chờn rời/vào lại gần như ngay,
+    tránh pause/resume nháy liên tục) rồi mới gọi `voice.pause()` — pause
+    đúng vị trí đang phát (tin đang đọc dở HOẶC nhạc nền), không rời call
+    nên banner không đổi. Đồng thời huỷ (không xoá nội dung) task TTS
+    đang chuẩn bị sẵn đoạn kế tiếp để không tốn API Gemini vô ích.
+  - Có người vào lại → resume NGAY (không debounce) đúng vị trí đã pause,
+    và tự prefetch lại đoạn TTS kế tiếp nếu đang đọc dở 1 tin nhiều đoạn.
+    **Ngoại lệ:** nếu thứ bị pause là nhạc nền nhưng admin đã chủ động
+    tắt nhạc nền bằng lệnh `/pause` (`music_muted=True`) — tôn trọng lựa
+    chọn đó, KHÔNG tự bật lại nhạc chỉ vì có người vào nghe.
+  - Tin nhắn mới đến ĐÚNG LÚC đang pause vì vắng người: xác nhận với bro
+    — **BỎ HẲN, không lưu vào hàng đợi, không đọc bù** kể cả sau khi có
+    người vào lại.
+  - `/stop` (rời voice chat hẳn) reset sạch trạng thái idle/debounce —
+    lần `/play` sau sẽ join lại từ đầu và tự seed lại danh sách người
+    nghe.
+
+### Đã verify
+- Test giả lập (mock `VoiceManager`/`StateStore`, không cần Railway
+  thật) trong sandbox, cả 5 kịch bản: (1) không pause ngay khi vừa vắng
+  người — đợi đúng debounce; (2) tin đến TRONG lúc debounce (chưa idle
+  thật) vẫn xử lý bình thường; (3) tin đến SAU khi đã idle thật bị bỏ hẳn
+  không lưu; (4) có người vào lại trong lúc đang debounce (chưa kịp
+  pause) → huỷ debounce, không pause; (5) resume tôn trọng
+  `music_muted`. Cả 5 đều PASS.
+- Logic lọc "chính userbot" khỏi danh sách người nghe: test riêng xác
+  nhận userbot (user_id == channel_id) không được tính, và callback chỉ
+  bắn đúng lúc trạng thái rỗng<->không rỗng thật sự đổi (không bắn vặt
+  khi còn người khác đang nghe).
+- 🔴 CHƯA có log Railway thật — cần bro deploy + thử thật: rời hết voice
+  chat xem có tự pause sau ~15s không (banner phải còn nguyên), rồi bấm
+  "Tham gia" lại xem có tự đọc/phát nhạc tiếp đúng chỗ không.
+
+---
+
 ## [0.6.2] — 2026-09-11 — Fix "Task was destroyed but it is pending" lúc khởi động (background music)
 
 ### Bối cảnh

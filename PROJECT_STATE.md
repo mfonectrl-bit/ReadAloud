@@ -1,7 +1,26 @@
 # PROJECT STATE — News Voice Bot
 
-**Last updated:** 2026-09-11
-**Current version:** v0.6.2 — Fix "Task was destroyed but it is pending"
+**Last updated:** 2026-09-12
+**Current version:** v0.6.3 — Tự pause/resume khi vắng người nghe (tiết
+kiệm tài nguyên). Cơ chế: dùng event `filters.call_participant()` +
+`get_participants()` có sẵn của `py-tgcalls==3.0.0rc3` để biết ai đang
+thật sự nghe voice chat, LỌC BỎ chính userbot (do `join_as_channel=True`
+nên userbot cũng xuất hiện trong participants với
+`user_id == channel_id` — verify bằng đọc source
+`handle_mtproto_updates.py` thật, không đoán). Khi 0 người nghe thật →
+đợi debounce 15s (né rớt mạng chập chờn) rồi `voice.pause()` (giữ
+nguyên banner "Phát trực tiếp", không rời call); có người vào lại →
+`voice.resume()` ngay lập tức đúng vị trí đã dừng. Tin nhắn mới đến lúc
+đang pause vì vắng người: BỎ HẲN theo yêu cầu bro, không lưu hàng đợi,
+không đọc bù. Đã verify bằng test giả lập (mock, 5+ kịch bản: debounce,
+tin đến giữa lúc debounce, tin đến lúc đã idle thật, huỷ debounce khi
+rejoin sớm, tôn trọng `music_muted` lúc admin đã tắt nhạc nền thủ công)
+— đều PASS. 🔴 CHƯA có log Railway thật SAU khi deploy bản này — cần bro
+xác nhận: rời hết voice chat, đợi >15s xem có tự pause (banner còn) rồi
+bấm "Tham gia" lại xem tự đọc/phát tiếp đúng chỗ không. Xem CHANGELOG
+[0.6.3].
+
+**Trước đó (v0.6.2):** — Fix "Task was destroyed but it is pending"
 lúc khởi động, phát hiện qua log Railway thật ngay sau khi deploy
 v0.6.1. Nguyên nhân: `core/background_music.py` `load_telegram_source()`
 tạo task fill-buffer bằng `asyncio.create_task()` mà không giữ

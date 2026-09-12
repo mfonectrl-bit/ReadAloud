@@ -35,6 +35,12 @@ _MULTI_LINK_PHRASE = re.compile(r"(?:Xem link ở bản tin[\s.,;:]*){2,}", re.I
 
 _CHIME_TO_READ_DELAY_S = 1.0
 
+# [v0.6.3] Số giây chờ SAU KHI người nghe thật cuối cùng rời voice chat rồi
+# mới thực sự pause (không pause ngay lập tức) — để chịu được rớt mạng
+# chập chờn phía client Telegram (rời rồi tự vào lại gần như ngay), tránh
+# pause/resume nháy liên tục. Xác nhận với bro — xem PROJECT_STATE.md.
+IDLE_PAUSE_DEBOUNCE_SECONDS = 15.0
+
 
 def clean_for_speech(text: str) -> str:
     """Làm sạch text trước TTS: bỏ mã GM*, thay link bằng câu ngắn."""
@@ -73,6 +79,13 @@ class NewsEngine:
         self._chunk_accent = ""
         self._chunk_speed = 1.0
 
+        # [v0.6.3] Tự pause/resume khi vắng/có người nghe thật (không tính
+        # userbot) — xem on_listener_change(). Banner "Phát trực tiếp"
+        # KHÔNG bao giờ bị tắt bởi cơ chế này (không gọi voice.stop()/leave).
+        self._idle = False                      # True = đang pause do vắng người
+        self._idle_debounce_task: Optional["asyncio.Task"] = None
+        self._was_playing_before_idle = False   # có gì đang phát lúc bắt đầu idle không
+
         self._notify = notify_cb or (lambda text: asyncio.sleep(0))
         self._refresh_panel = panel_refresh_cb or (lambda cid: asyncio.sleep(0))
 
@@ -82,6 +95,13 @@ class NewsEngine:
 
     # ── Nhận tin nhắn mới từ channel/group đã attach ────────────────────
     async def handle_new_message(self, guid: str, text: str) -> int:
+        if self._idle:
+            # [v0.6.3] Đã xác nhận với bro: tin đến lúc không ai nghe (đã
+            # pause) sẽ BỎ HẲN — không lưu vào hàng đợi, không đọc bù khi
+            # có người vào lại sau này.
+            log.info(f"[{self.channel_id}] Bỏ qua tin mới (guid={guid}) — "
+                     f"không có ai đang nghe (đã tự pause vì vắng người).")
+            return 0
         item = {"guid": guid, "text": text}
         added = await self.state.queue_push_new_items([item])
         if not added:
@@ -130,6 +150,16 @@ class NewsEngine:
 
     def _cancel_chunk_prefetch(self) -> None:
         self._chunk_queue = None
+        if self._prefetch_task and not self._prefetch_task.done():
+            self._prefetch_task.cancel()
+        self._prefetch_task = None
+
+    def _cancel_inflight_prefetch_only(self) -> None:
+        """[v0.6.3] Giống _cancel_chunk_prefetch() nhưng GIỮ NGUYÊN
+        self._chunk_queue (các đoạn text còn lại của tin đang đọc dở) —
+        chỉ huỷ task TTS đang bay cho đoạn kế tiếp, để không tốn API Gemini
+        vô ích lúc chưa ai nghe. Lúc có người vào lại, _kick_off_prefetch()
+        sẽ tự chạy lại TTS cho đúng đoạn kế đó (không mất nội dung)."""
         if self._prefetch_task and not self._prefetch_task.done():
             self._prefetch_task.cancel()
         self._prefetch_task = None
@@ -525,6 +555,14 @@ class NewsEngine:
         await self.state.set_playback("idle")
         await self.state.set_now_playing(None)
         await self.voice.stop(self.channel_id)
+        # [v0.6.3] Rời voice chat hẳn — reset luôn trạng thái idle/debounce,
+        # vì lúc /play lại sau này sẽ join lại từ đầu (VoiceManager tự seed
+        # lại danh sách người nghe, xem _seed_listener_snapshot()).
+        if self._idle_debounce_task and not self._idle_debounce_task.done():
+            self._idle_debounce_task.cancel()
+        self._idle_debounce_task = None
+        self._idle = False
+        self._was_playing_before_idle = False
         return "⏹ Đã dừng đọc tin và rời voice chat."
 
     async def cmd_set_mode(self, mode: str) -> str:
@@ -566,4 +604,71 @@ class NewsEngine:
             lines.append(f"Đang đọc: {now_playing.get('text', '')[:80]}")
         if await self.state.get_music_muted():
             lines.append("🔇 Nhạc nền: đang TẮT (bấm nút để bật lại).")
+        if self._idle:
+            lines.append("⏸ Đang tạm dừng do vắng người nghe (banner vẫn giữ, tự bật lại khi có người vào).")
         return "\n".join(lines)
+
+    # ── [v0.6.3] Tự pause/resume khi vắng/có người nghe thật ────────────
+    # (không tính userbot — xem VoiceManager._resolve_join_as() /
+    # _update_listener_state()). KHÔNG bao giờ gọi voice.stop()/leave_call
+    # ở đây — banner "Phát trực tiếp" luôn được giữ nguyên, chỉ pause().
+    async def on_listener_change(self, has_listener: bool) -> None:
+        if has_listener:
+            if self._idle_debounce_task and not self._idle_debounce_task.done():
+                self._idle_debounce_task.cancel()
+            self._idle_debounce_task = None
+            if self._idle:
+                await self._resume_after_idle()
+            return
+
+        # has_listener=False: người nghe thật cuối cùng vừa rời — KHÔNG
+        # pause ngay, chờ debounce (xác nhận với bro: 15s) để chịu được
+        # rớt mạng chập chờn (rời/vào lại gần như ngay).
+        if self._idle_debounce_task and not self._idle_debounce_task.done():
+            return   # đã có timer debounce đang chờ rồi, không tạo thêm
+        self._idle_debounce_task = asyncio.create_task(self._debounced_enter_idle())
+
+    async def _debounced_enter_idle(self) -> None:
+        try:
+            await asyncio.sleep(IDLE_PAUSE_DEBOUNCE_SECONDS)
+        except asyncio.CancelledError:
+            return   # có người vào lại trong lúc chờ — huỷ, không pause
+        await self._enter_idle()
+
+    async def _enter_idle(self) -> None:
+        if self._idle:
+            return
+        self._idle = True
+        now_playing = await self.state.get_now_playing()
+        self._was_playing_before_idle = bool(now_playing) or self._playing_music
+        if self._was_playing_before_idle:
+            try:
+                await self.voice.pause(self.channel_id)
+                log.info(f"[{self.channel_id}] Vắng người nghe (>{IDLE_PAUSE_DEBOUNCE_SECONDS:.0f}s) "
+                         f"— đã pause, giữ nguyên banner 'Phát trực tiếp'.")
+            except Exception as e:
+                log.warning(f"[{self.channel_id}] Lỗi pause khi vắng người: {e}")
+        # Huỷ TTS đang chuẩn bị sẵn cho đoạn kế (nếu có) để không tốn API
+        # Gemini vô ích khi chưa ai nghe — KHÔNG xoá self._chunk_queue.
+        self._cancel_inflight_prefetch_only()
+
+    async def _resume_after_idle(self) -> None:
+        self._idle = False
+        if self._was_playing_before_idle:
+            # Nếu thứ đang paused là nhạc nền NHƯNG admin đã chủ động tắt
+            # nhạc nền (lệnh /pause -> music_muted=True) TRƯỚC hoặc TRONG
+            # lúc vắng người — tôn trọng lựa chọn đó, không tự resume nhạc
+            # admin đã tắt chỉ vì có người vào lại.
+            skip = self._playing_music and await self.state.get_music_muted()
+            if skip:
+                log.info(f"[{self.channel_id}] Có người vào lại nhưng nhạc nền "
+                         f"đang bị admin tắt (music_muted) — không tự resume.")
+            else:
+                try:
+                    await self.voice.resume(self.channel_id)
+                    log.info(f"[{self.channel_id}] Có người vào nghe lại — đã resume.")
+                except Exception as e:
+                    log.warning(f"[{self.channel_id}] Lỗi resume khi có người vào lại: {e}")
+                if self._chunk_queue and not self._prefetch_task:
+                    self._kick_off_prefetch()
+        self._was_playing_before_idle = False

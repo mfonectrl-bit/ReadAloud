@@ -32,7 +32,7 @@ import wave
 from typing import Callable, Optional
 
 from pytgcalls import PyTgCalls, filters as pytgcalls_filters
-from pytgcalls.types import MediaStream, GroupCallConfig
+from pytgcalls.types import MediaStream, GroupCallConfig, GroupCallParticipant
 
 import config
 from core.audio_convert import PYTGCALLS_RATE, PYTGCALLS_CHANNELS, convert_file_to_wav48k
@@ -50,6 +50,14 @@ _BGMUSIC_VOLUME_CACHE_DIR = "/tmp/bgmusic_cache"
 # Callback signature: async def on_stream_end(channel_id: int) -> None
 StreamEndCallback = Callable[[int], "asyncio.Future"]
 
+# Callback signature: async def on_listener_change(channel_id: int, has_listener: bool) -> None
+# Gọi mỗi khi tập hợp "người nghe thật" (loại trừ chính userbot) của 1 channel
+# chuyển từ rỗng -> có hoặc có -> rỗng. Dùng cho tính năng tự pause/resume khi
+# vắng người (xem NewsEngine.on_listener_change) — xem đầu file
+# VoiceManager._resolve_join_as() để hiểu vì sao userbot (join_as=channel) lại
+# tự xuất hiện trong danh sách participants với user_id == channel_id.
+ListenerChangeCallback = Callable[[int, bool], "asyncio.Future"]
+
 
 class VoiceManagerError(Exception):
     pass
@@ -62,6 +70,19 @@ class VoiceManager:
         self._active_files: dict[int, str] = {}   # channel_id -> temp file đang phát (để dọn dẹp)
         self._on_stream_end: Optional[StreamEndCallback] = None
         self._started = False
+
+        # [v0.6.3] Theo dõi "người nghe thật" mỗi channel để tự pause/resume
+        # khi vắng người — xem set_listener_change_callback().
+        # channel_id -> set(user_id) CÁC user_id THẬT đang trong voice chat,
+        # ĐÃ loại trừ chính userbot (vì join_as_channel=True nên userbot cũng
+        # xuất hiện trong participants với user_id == channel_id — xem
+        # _resolve_join_as() và _handle_participant_update()).
+        self._listeners: dict[int, set] = {}
+        self._on_listener_change: Optional[ListenerChangeCallback] = None
+        # Giữ reference các task seed snapshot participants lúc mới join, để
+        # KHÔNG bị garbage-collect giữa chừng (bài học từ bug "Task was
+        # destroyed but it is pending" — xem CHANGELOG [0.6.2]).
+        self._seed_tasks: dict[int, "asyncio.Task"] = {}
 
     async def _resolve_join_as(self, channel_id: int):
         """Resolve channel_id (int) → InputPeer để truyền vào GroupCallConfig.
@@ -80,6 +101,13 @@ class VoiceManager:
     def set_stream_end_callback(self, cb: StreamEndCallback) -> None:
         self._on_stream_end = cb
 
+    def set_listener_change_callback(self, cb: ListenerChangeCallback) -> None:
+        self._on_listener_change = cb
+
+    def has_listener(self, channel_id: int) -> bool:
+        """True nếu hiện đang có >=1 người nghe THẬT (không tính userbot)."""
+        return bool(self._listeners.get(channel_id))
+
     async def start(self) -> None:
         if self._started:
             return
@@ -95,9 +123,87 @@ class VoiceManager:
                 except Exception as e:
                     log.error(f"[{channel_id}] Lỗi trong on_stream_end callback: {e}")
 
+        @self._app.on_update(pytgcalls_filters.call_participant())
+        async def _handle_participant_update(_client, update):
+            channel_id = update.chat_id
+            user_id = update.participant.user_id
+            action = update.action
+            if action & GroupCallParticipant.Action.JOINED:
+                await self._update_listener_state(channel_id, user_id, joined=True)
+            elif action & (GroupCallParticipant.Action.LEFT
+                           | GroupCallParticipant.Action.KICKED):
+                await self._update_listener_state(channel_id, user_id, joined=False)
+            # Action.UPDATED (đổi mic/video/...) không ảnh hưởng có-nghe-hay-không.
+
         await self._app.start()
         self._started = True
         log.info("[VoiceManager] PyTgCalls đã start.")
+
+    async def _update_listener_state(self, channel_id: int, user_id: int, joined: bool) -> None:
+        """Cập nhật tập user_id đang nghe THẬT của channel_id, TRỪ chính
+        userbot (user_id == channel_id, do join_as_channel=True — xem
+        _resolve_join_as()). Chỉ gọi callback khi trạng thái "có/không có
+        người nghe" THỰC SỰ đổi (rỗng<->không rỗng), không gọi mỗi lần
+        join/leave lặt vặt khi vẫn còn người khác đang nghe."""
+        if user_id == channel_id:
+            return   # chính userbot — không tính là "người nghe"
+        listeners = self._listeners.setdefault(channel_id, set())
+        had_listener = bool(listeners)
+        if joined:
+            listeners.add(user_id)
+        else:
+            listeners.discard(user_id)
+        has_listener = bool(listeners)
+        if had_listener != has_listener and self._on_listener_change:
+            try:
+                await self._on_listener_change(channel_id, has_listener)
+            except Exception as e:
+                log.error(f"[{channel_id}] Lỗi callback on_listener_change: {e}")
+
+    async def refresh_listeners(self, channel_id: int) -> bool:
+        """Lấy snapshot participants HIỆN TẠI từ Telegram (không đợi event
+        JOINED/LEFT) — dùng đúng 1 lần sau khi userbot vừa join voice chat
+        của channel_id (restart/redeploy có thể "join" vào 1 call đã có sẵn
+        người nghe từ trước, event-driven JOINED sẽ không tự fire lại cho
+        những người đã ở trong call từ trước khi userbot join).
+        Trả về True nếu đang có người nghe thật (loại trừ userbot)."""
+        try:
+            participants = await self._app.get_participants(channel_id)
+        except Exception as e:
+            log.warning(f"[{channel_id}] Không lấy được participants hiện tại: {e}")
+            return self.has_listener(channel_id)
+        real = {p.user_id for p in (participants or []) if p.user_id != channel_id}
+        self._listeners[channel_id] = real
+        return bool(real)
+
+    def _seed_listener_snapshot(self, channel_id: int) -> None:
+        """Kick 1 task (CÓ giữ reference — xem self._seed_tasks, tránh lặp
+        lại bug GC task từ CHANGELOG [0.6.2]) để snapshot participants
+        ngay sau khi vừa join voice chat lần đầu trong phiên chạy này, rồi
+        báo callback nếu cần. Chỉ seed 1 lần/channel/phiên chạy — các thay
+        đổi sau đó do event JOINED/LEFT tự cập nhật."""
+        if channel_id in self._listeners:
+            return   # đã seed hoặc đã có event JOINED/LEFT cập nhật trước đó
+        old = self._seed_tasks.get(channel_id)
+        if old and not old.done():
+            return
+        self._seed_tasks[channel_id] = asyncio.create_task(
+            self._do_seed_listener_snapshot(channel_id)
+        )
+
+    async def _do_seed_listener_snapshot(self, channel_id: int) -> None:
+        try:
+            # Đợi 1 chút để pytgcalls kịp đồng bộ danh sách participant
+            # ngay sau lúc join — gọi ngay lập tức có thể ra danh sách rỗng
+            # giả (chưa kịp cập nhật) dù thực ra đã có người nghe từ trước.
+            await asyncio.sleep(1.0)
+            has_listener = await self.refresh_listeners(channel_id)
+            if self._on_listener_change:
+                await self._on_listener_change(channel_id, has_listener)
+        except Exception as e:
+            log.error(f"[{channel_id}] Lỗi seed listener snapshot: {e}")
+        finally:
+            self._seed_tasks.pop(channel_id, None)
 
     def _cleanup_temp_file(self, channel_id: int) -> None:
         path = self._active_files.pop(channel_id, None)
@@ -155,6 +261,7 @@ class VoiceManager:
                 config = GroupCallConfig(join_as=join_as)
             await self._app.play(channel_id, stream, config=config)
             log.info(f"[{channel_id}] Đang phát ({len(pcm_bytes)} bytes PCM).")
+            self._seed_listener_snapshot(channel_id)
         except Exception as e:
             self._cleanup_temp_file(channel_id)
             raise VoiceManagerError(
@@ -235,6 +342,7 @@ class VoiceManager:
                     cfg = GroupCallConfig(join_as=join_as)
                 await self._app.play(channel_id, stream, config=cfg)
                 log.info(f"[{channel_id}] Đang phát file nhạc nền: {os.path.basename(file_path)} (volume: {int(volume * 100)}%)")
+                self._seed_listener_snapshot(channel_id)
             except Exception as e:
                 raise VoiceManagerError(
                     f"Không phát được file nhạc nền '{file_path}' vào channel {channel_id}: {e}"
@@ -261,6 +369,10 @@ class VoiceManager:
         """Dừng phát + rời voice chat của channel_id (không ảnh hưởng các
         channel_id khác đang phát song song)."""
         self._cleanup_temp_file(channel_id)
+        self._listeners.pop(channel_id, None)
+        old_seed = self._seed_tasks.pop(channel_id, None)
+        if old_seed and not old_seed.done():
+            old_seed.cancel()
         try:
             await self._app.leave_call(channel_id)
         except Exception as e:

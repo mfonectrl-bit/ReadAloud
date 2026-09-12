@@ -23,6 +23,7 @@ class ChannelManager:
         self._engines: Dict[int, NewsEngine] = {}
         self._panel_refresh_cb = None
         self.voice.set_stream_end_callback(self._on_stream_end)
+        self.voice.set_listener_change_callback(self._on_listener_change)
 
     def set_panel_refresh_cb(self, cb) -> None:
         """Gắn callback async(channel_id) dùng để tự edit lại panel /menu
@@ -38,6 +39,14 @@ class ChannelManager:
             await engine.on_stream_end()
         else:
             log.warning(f"[{channel_id}] on_stream_end nhưng không có engine đang quản lý (đã /leave chưa dọn?).")
+
+    async def _on_listener_change(self, channel_id: int, has_listener: bool) -> None:
+        """[v0.6.3] VoiceManager báo có/hết người nghe thật — chuyển tiếp
+        cho đúng NewsEngine của channel đó (nếu channel không có engine
+        đang quản lý, tức không phải channel bot đang /attach — bỏ qua)."""
+        engine = self._engines.get(channel_id)
+        if engine:
+            await engine.on_listener_change(has_listener)
 
     def get_or_create(self, channel_id: int, notify_cb=None) -> NewsEngine:
         engine = self._engines.get(channel_id)

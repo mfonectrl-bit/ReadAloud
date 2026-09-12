@@ -1,5 +1,18 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-12
+
+- [ ] 🔴 Deploy v0.6.3, rời hết voice chat (kể cả userbot vẫn còn trong
+      call) xem sau ~15s có tự `pause()` không (banner "Phát trực tiếp"
+      PHẢI còn nguyên, không được biến mất) — xem CHANGELOG [0.6.3].
+- [ ] 🔴 Deploy v0.6.3, bấm "Tham gia" lại sau khi đã tự pause — xác nhận
+      tự đọc/phát nhạc tiếp ĐÚNG CHỖ đã dừng (không phát lại từ đầu, không
+      im lặng luôn không chạy lại).
+- [ ] 🔴 Deploy v0.6.3, thử rời-vào lại NHANH (trong vòng 15s) xem có bị
+      pause/resume nháy không mong muốn không (debounce phải chặn được).
+- [ ] 🔴 Deploy v0.6.3, thử gửi tin mới đúng lúc đang pause vì vắng người
+      — xác nhận tin đó bị bỏ hẳn (không đọc bù khi có người vào lại sau).
+
 ## Rà soát 2026-09-11
 
 - [ ] 🔴 Deploy v0.6.2, xác nhận hết hẳn lỗi "Task was destroyed but it
