@@ -17,7 +17,7 @@ from logger import get_logger
 
 log = get_logger("audio_convert")
 
-PYTGCALLS_RATE     = 41000
+PYTGCALLS_RATE     = 48000
 PYTGCALLS_CHANNELS = 2
 PYTGCALLS_SAMPLE_FMT = "s16le"
 
