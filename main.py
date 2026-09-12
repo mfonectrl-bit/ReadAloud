@@ -232,8 +232,7 @@ async def async_main() -> None:
         log.info("[Shutdown] Disconnect Telethon clients & VoiceManager...")
         if voice:
             try:
-                if hasattr(voice, "stop_all"):
-                    await voice.stop_all()
+                await voice.stop_all()
             except Exception as e:
                 log.warning(f"Lỗi dừng VoiceManager: {e}")
 

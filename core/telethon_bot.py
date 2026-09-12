@@ -225,6 +225,19 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
 
     channels.set_panel_refresh_cb(_panel_refresh_cb)
 
+    # [v0.6.8] Giữ reference các task nền (pick/play/resume/skip/reconnect
+    # chạy background phía dưới) — tránh bị garbage-collect giữa chừng,
+    # ĐÚNG bug class đã gặp ở CHANGELOG [0.6.2] (task không giữ ref bị GC
+    # dở dang giữa lúc đang thao tác mạng thật). Tự dọn khỏi set khi xong
+    # qua done_callback, không phình vô hạn.
+    _bg_tasks: set = set()
+
+    def _track_bg_task(coro) -> "asyncio.Task":
+        task = asyncio.create_task(coro)
+        _bg_tasks.add(task)
+        task.add_done_callback(_bg_tasks.discard)
+        return task
+
     # ── user_client (userbot): /attach, /detach — cần userbot vì phải
     # resolve/join được channel/group, việc bot_client không làm được. ──
     @user_client.on(events.NewMessage(pattern=r"^/attach\s+(\S+)$"))
@@ -375,7 +388,7 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
                 coro = engine.cmd_reconnect()
             else:
                 coro = engine.cmd_play()
-            asyncio.create_task(_run_cmd_background(coro, event, engine, channel_id))
+            _track_bg_task(_run_cmd_background(coro, event, engine, channel_id))
             msg = {"play": "▶️ Đang xử lý...", "resume": "▶️ Đang xử lý...",
                    "skip": "⏭ Đang chuyển bài...", "reconnect": "🔄 Đang bật lại..."}[action]
             await event.answer()
@@ -425,7 +438,7 @@ def register_handlers(user_client: TelegramClient, bot_client: TelegramClient,
             # trải nghiệm nút bấm "đứng hình" suốt thời gian đó. Chạy
             # play_selected() ở background task, lỗi bên trong (nếu có) đã có
             # notify_cb báo riêng qua DM (xem _speak_item trong news_engine.py).
-            asyncio.create_task(_run_pick_background(engine, extra, event, channel_id))
+            _track_bg_task(_run_pick_background(engine, extra, event, channel_id))
             msg = "🎧 Đang đọc tin đã chọn..."
             await event.answer()
             mode = await engine.state.get_mode()

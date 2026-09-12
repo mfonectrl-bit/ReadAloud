@@ -3,11 +3,11 @@
 core/tts.py — Gemini TTS.
 
 Có 2 đường:
-  1. synthesize() — REST generateContent (1 chiều, HTTP thường). Đơn giản,
-     ổn định, nhưng: (a) rate-limit thấp (model REST hiện ~3 request/phút),
-     (b) phải đợi TOÀN BỘ các đoạn (chunk) của 1 bài dài xong hết mới có
-     audio để phát → delay cộng dồn theo số đoạn (bug đã gặp: bài dài 3
-     đoạn phải đợi ~30s mới nghe được).
+  1. synthesize_chunk() — REST generateContent (1 chiều, HTTP thường). Đơn
+     giản, ổn định, nhưng: (a) rate-limit thấp (model REST hiện ~3
+     request/phút), (b) phải đợi TOÀN BỘ các đoạn (chunk) của 1 bài dài
+     xong hết mới có audio để phát → delay cộng dồn theo số đoạn (bug đã
+     gặp: bài dài 3 đoạn phải đợi ~30s mới nghe được).
   2. synthesize_chunk_live() — Gemini Live API (WebSocket), MỚI thêm để
      giải quyết cả 2 vấn đề trên (xem CHANGELOG bug "delay 30s"): model
      Live không giới hạn RPD (tham khảo project "VDDubb" đã dùng ổn định

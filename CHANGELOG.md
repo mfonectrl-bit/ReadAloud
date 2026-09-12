@@ -2,6 +2,113 @@
 
 ---
 
+## [0.6.8] — 2026-09-12 — Fix VoiceManager không dọn dẹp lúc shutdown + 2 task background không giữ ref + dọn rác
+
+### Yêu cầu
+Bro báo 2 lỗi:
+1. `RuntimeError: coroutine ignored GeneratorExit` ở `Connection._recv_loop`
+   ngay sau lúc "Hết hàng đợi — chờ bài mới".
+2. Restart cứ báo thiếu `ffmpeg`/`ffprobe` (xem log Railway thật đính kèm).
+
+Bro yêu cầu rà soát kỹ toàn bộ code tìm lỗi + rác, xác nhận scope xong mới fix.
+
+### Bug #2 (ffmpeg) — CHƯA fix, cần bro cung cấp thêm
+`nixpacks.toml` hiện tại (`nixPkgs = ["...", "ffmpeg"]`) đúng bản đã từng
+verify bằng build log thật ở [0.3.6] — không có Dockerfile nào đè builder
+NIXPACKS. Đây là log **Deploy/Runtime**, không phải **Build log** — chưa
+verify được có phải nix cache/build lần đó lỗi hay không. Đã hỏi bro xem
+Build Logs (tab riêng trên Railway) + thử "Clear cache and deploy" —
+CHƯA có phản hồi, KHÔNG đụng `nixpacks.toml` cho tới khi có bằng chứng cụ
+thể (file này từng bị các phiên khác sửa hỏng nhiều lần, xem ghi chú
+[0.4.x]).
+
+### Rà soát code tìm được (verify từng cái, không đoán)
+
+**Bug #1 — `main.py`: `VoiceManager` không hề được dọn dẹp lúc shutdown**
+```python
+if hasattr(voice, "stop_all"):
+    await voice.stop_all()
+```
+`VoiceManager.stop_all()` **chưa từng được định nghĩa** (grep toàn repo:
+0 kết quả) — `hasattr` luôn `False`, dòng dọn dẹp này bị bỏ qua âm thầm
+từ trước tới giờ. Hậu quả: mọi voice chat/group call (PyTgCalls) đang
+tham gia KHÔNG được `leave_call()` trước khi Telethon client bị
+`disconnect()` ngay sau đó trong cùng khối `finally` — client bị ngắt
+đột ngột trong khi pytgcalls vẫn còn kết nối/task sống trên đó. Khớp
+đúng pattern lỗi cộng đồng Telethon hay gặp nhất khi có
+`GeneratorExit`/`Connection._recv_loop` lúc disconnect giữa chừng (đã
+search + đối chiếu nhiều report GitHub/gist thật, không đoán mò) — càng
+củng cố bởi `core/fast_telethon.py` ĐÃ có sẵn 1 lớp phòng thủ riêng cho
+đúng lỗi này ở tầng tải file (`except (asyncio.CancelledError,
+GeneratorExit)`) nhưng lỗi vẫn lọt ra ngoài, cho thấy nguồn gốc thật nằm
+ở tầng cao hơn (shutdown flow) chứ không phải ở tầng tải file.
+
+**Bug #2 — `core/telethon_bot.py`: 2 chỗ `asyncio.create_task()` không
+giữ reference** (dòng cũ 378, 428 — action `play/resume/skip/reconnect`
+và `pick`). Đúng y hệt bug class đã từng gây lỗi thật ở CHANGELOG
+[0.6.2] ("Task was destroyed but it is pending") — task chạy nền gọi
+thẳng TTS/voice (thao tác mạng thật) mà không được giữ ref rất dễ bị GC
+giữa chừng. Toàn bộ `create_task` khác trong repo (`news_engine.py`,
+`voice_manager.py`, `main.py`) đều đã giữ ref đúng, chỉ sót 2 chỗ này.
+
+### Đã sửa
+- `core/voice_manager.py`: thêm `stop_all()` — dùng `PyTgCalls.group_calls`
+  (property có sẵn, verify qua đọc source `py-tgcalls==3.0.0rc3` cài
+  thật) liệt kê mọi voice chat đang active, gọi `self.stop(channel_id)`
+  (đã có sẵn, tái dùng luôn) cho từng cái — dọn file tạm + listener state
+  + `leave_call()` sạch trước khi `main.py` disconnect Telethon client.
+  Đổi tên biến local `config = None` trong `play_pcm()` → `cfg` (đè tên
+  module `config` đã import đầu file — chưa gây lỗi vì hàm này không
+  đọc `config.XXX` ở đâu khác, nhưng là bẫy chờ sẵn; `play_file()` đã
+  đặt tên `cfg` đúng từ trước, giờ nhất quán cả 2 hàm).
+- `main.py`: gọi thẳng `await voice.stop_all()`, bỏ `hasattr()` guard vô
+  nghĩa (method giờ đã tồn tại thật).
+- `core/telethon_bot.py`: thêm `_bg_tasks: set` + helper `_track_bg_task()`
+  giữ ref mọi task nền (tự dọn khỏi set qua `add_done_callback` khi task
+  xong, không phình vô hạn) — thay `asyncio.create_task(...)` trần bằng
+  `_track_bg_task(...)` ở đúng 2 chỗ tìm được.
+
+### Dọn rác (bro xác nhận dọn hết, không phải bug nhưng để sạch code)
+- `config.py`: xoá `MODE_ACCOUNT` (khai báo từ trước, 0 code nào đọc —
+  Phase 2 multi-account BYO chưa triển khai) và `TTS_SPEED_MIN/MAX/DEFAULT`
+  (0 nơi dùng — giá trị clamp thật nằm cứng trong `audio_convert.py`,
+  đã ghi chú rõ trong comment để không lạc mất lần sau).
+- `core/sound_effects.py`: xoá `generate_ping_pong_pcm()` (alias legacy)
+  và `pad_tts_pcm_head()` — cả 2 đều 0 caller trong toàn repo (verify
+  bằng grep).
+- `core/state_store.py`, `core/tts.py`: sửa 2 chỗ comment/docstring
+  không khớp thực tế nữa (playback không có state "paused"; hàm TTS
+  REST tên thật là `synthesize_chunk()` không phải `synthesize()`).
+
+### Đã loại trừ (nghi ngờ ban đầu, verify xong thấy KHÔNG phải bug)
+`core/audio_convert.py::convert_file_to_wav48k()` dùng `-resampler soxr
+-precision 28 -cheby 1` như flag CLI trần (khác cách nhúng vào filter
+`aresample=...` ở `pcm_to_pytgcalls()`) — nghi ngờ đây là cú pháp sai.
+Đã cài ffmpeg thật trong sandbox, chạy nguyên văn command này trên 1 file
+test — chạy đúng, resample chính xác 44100Hz mono → 48000Hz stereo,
+KHÔNG có warning "unrecognized option" nào. Đây là cú pháp global-option
+hợp lệ của ffmpeg CLI cho resampler, không phải bug — loại khỏi danh
+sách.
+
+### Verify đã làm
+- `py_compile` sạch cả 7 file đã sửa.
+- Test mock `stop_all()`: rời đúng hết N voice chat đang active qua
+  `group_calls`, gọi lại lần 2 khi đã rời hết thì không leave gì thêm
+  (an toàn, không lỗi) — PASS.
+- Test mock `_track_bg_task`: task được giữ ref ngay khi tạo, ép
+  `gc.collect()` ngay sau đó task KHÔNG bị mất (đúng kịch bản bug đã
+  từng gặp), tự dọn khỏi set khi chạy xong — PASS.
+- Grep xác nhận sạch: không còn `MODE_ACCOUNT`/`TTS_SPEED_MIN/MAX/DEFAULT`/
+  `generate_ping_pong_pcm`/`pad_tts_pcm_head`/`hasattr(voice` ở đâu trong
+  repo (ngoại trừ 1 dòng comment giải thích lý do xoá).
+- 🔴 CHƯA có log Railway thật sau deploy — cần bro xác nhận: (1) restart/
+  redeploy có còn thấy `GeneratorExit`/`Connection._recv_loop` trong log
+  Deploy nữa không, (2) mọi tính năng cũ (đọc tin, nhạc nền, menu, chọn
+  giọng, tự pause/resume khi vắng người) vẫn chạy bình thường không đổi
+  hành vi gì ngoài ý muốn.
+
+---
+
 ## [0.6.7] — 2026-09-12 — Dọn code: xoá stub rỗng prefetch_next() (background_music.py)
 
 ### Yêu cầu

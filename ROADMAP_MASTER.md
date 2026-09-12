@@ -1,5 +1,22 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-12 (v0.6.8 — fix bug shutdown + dọn rác)
+
+- [ ] 🔴 Deploy v0.6.8, restart/redeploy vài lần — xác nhận log Deploy
+      KHÔNG còn xuất hiện `RuntimeError: coroutine ignored GeneratorExit`
+      / `Connection._recv_loop` nữa (nghi ngờ do `VoiceManager.stop_all()`
+      trước đây chưa từng chạy thật — xem CHANGELOG [0.6.8]). Nếu vẫn còn
+      → gửi lại log đầy đủ, cần điều tra tiếp ở lớp khác.
+- [ ] 🔴 Deploy v0.6.8, test lại toàn bộ menu (play/resume/skip/stop/pick
+      1 bài trong danh sách/đổi giọng/tự pause khi vắng người) — xác nhận
+      không đổi hành vi gì ngoài ý muốn sau khi thêm `_track_bg_task()`.
+- [ ] 🔴 Bro gửi **Build Logs** (Railway, tab riêng — không phải Deploy
+      Logs) của lần deploy gần nhất, đoạn cài đặt nix package — xác nhận
+      `ffmpeg` có cài thành công không (nghi ngờ build/cache lỗi phía
+      Railway, KHÔNG phải do `nixpacks.toml` sai — file này giữ nguyên
+      bản đã verify trước đây, chưa đụng vào). Có thể thử trước "Clear
+      cache and deploy" xem tự hết không.
+
 ## Rà soát 2026-09-12 (cập nhật sau v0.6.6)
 
 - [ ] 🔴 Deploy v0.6.6, nghe thử nhạc nền + chime ở `PYTGCALLS_RATE=41000`

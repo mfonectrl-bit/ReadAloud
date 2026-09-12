@@ -143,10 +143,8 @@ VALID_ACCENTS: dict = {
 # Tốc độ đọc — áp bằng ffmpeg atempo filter SAU khi có PCM từ TTS (xem
 # core/audio_convert.py), KHÔNG dùng instruction bằng lời (kém ổn định hơn
 # theo 2 project tham khảo). atempo filter chỉ hỗ trợ 0.5–2.0 trong 1 lần
-# áp (không cần chain nhiều filter vì khoảng cho phép đã đủ dùng).
-TTS_SPEED_MIN = 0.5
-TTS_SPEED_MAX = 2.0
-TTS_SPEED_DEFAULT = 1.0
+# áp (giá trị min/max clamp thực tế nằm cứng trong audio_convert.py, xem
+# đúng 2 số 0.5/2.0 ở đó — sửa cùng lúc nếu đổi khoảng cho phép).
 TTS_SPEED_PRESETS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
 # ── Hành vi đọc tin ──────────────────────────────────────────────────────
@@ -155,11 +153,12 @@ TTS_SPEED_PRESETS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 MAX_QUEUE_SIZE = _env_int("MAX_QUEUE_SIZE", 200)
 
 # ── Vận hành đa kênh ────────────────────────────────────────────────────
-# "shared": 1 account Telethon duy nhất, join_as=channel khi phát vào channel.
-#           Concurrency KHÔNG bị giới hạn "1 lúc 1 kênh" (đã verify: pytgcalls
-#           hỗ trợ nhiều GroupCall instance cùng lúc trên 1 account — mỗi
-#           kênh 1 instance riêng, độc lập).
-MODE_ACCOUNT = _env("MODE_ACCOUNT", "shared")   # "shared" | "byo" (bring-your-own, Phase 2)
+# Hiện tại CHỈ hỗ trợ 1 account Telethon duy nhất dùng chung cho mọi
+# kênh (join_as=channel khi phát vào channel) — đã verify: pytgcalls hỗ
+# trợ nhiều GroupCall instance cùng lúc trên 1 account, mỗi kênh 1
+# instance riêng, độc lập, không giới hạn "1 lúc 1 kênh". Chế độ nhiều
+# account riêng (bring-your-own, Phase 2) chưa triển khai — bỏ biến
+# MODE_ACCOUNT khai báo trước đây (chưa từng có code nào đọc/dùng nó).
 
 # ── Quyền điều khiển ────────────────────────────────────────────────────
 # Danh sách user_id Telegram được phép gõ lệnh điều khiển (phân tách dấu

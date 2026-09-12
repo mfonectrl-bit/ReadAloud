@@ -1,7 +1,39 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-12
-**Current version:** v0.6.7 — Dọn code: xoá stub rỗng `prefetch_next()`
+**Current version:** v0.6.8 — Rà soát toàn bộ code theo yêu cầu bro, tìm
+được 2 bug thật + dọn rác:
+- **Bug đã fix**: `main.py` gọi `voice.stop_all()` qua `hasattr()` guard
+  nhưng method này CHƯA TỪNG tồn tại — toàn bộ voice chat không được
+  `leave_call()` sạch lúc shutdown trước khi Telethon client bị
+  disconnect. Nghi ngờ cao đây là nguyên nhân (hoặc góp phần lớn) gây lỗi
+  bro báo `RuntimeError: coroutine ignored GeneratorExit` ở
+  `Connection._recv_loop`. Đã thêm `VoiceManager.stop_all()` thật (dùng
+  `PyTgCalls.group_calls` liệt kê + rời hết). 🔴 CHƯA có log Railway thật
+  xác nhận hết hẳn lỗi này sau deploy.
+- **Bug đã fix**: `core/telethon_bot.py` có 2 chỗ `asyncio.create_task()`
+  không giữ ref (action play/resume/skip/reconnect/pick chạy nền) — đúng
+  bug class đã gây lỗi ở [0.6.2]. Đã thêm `_track_bg_task()` giữ ref +
+  tự dọn khi xong.
+- **Rác đã dọn**: `config.py` xoá `MODE_ACCOUNT`/`TTS_SPEED_MIN/MAX/DEFAULT`
+  (0 nơi dùng); `core/sound_effects.py` xoá `generate_ping_pong_pcm()` +
+  `pad_tts_pcm_head()` (0 caller); sửa 2 comment/docstring lạc hậu ở
+  `state_store.py`/`tts.py`.
+- **Đã loại trừ** (verify bằng ffmpeg thật, KHÔNG phải bug):
+  `-resampler/-precision/-cheby` dạng flag CLI trần trong
+  `audio_convert.py::convert_file_to_wav48k()` — chạy thử đúng, không
+  phải cú pháp sai.
+- **CHƯA fix — cần bro cung cấp thêm**: lỗi thiếu `ffmpeg`/`ffprobe` lúc
+  restart. `nixpacks.toml` hiện đúng bản đã verify trước đây, nghi ngờ là
+  build/cache lỗi phía Railway chứ không phải source code — đang chờ bro
+  gửi **Build Logs** (không phải Deploy Logs) hoặc thử "Clear cache and
+  deploy". KHÔNG tự sửa `nixpacks.toml` khi chưa có bằng chứng cụ thể.
+
+Xem đầy đủ ở CHANGELOG [0.6.8].
+
+---
+
+**Trước đó (v0.6.7):** Dọn code: xoá stub rỗng `prefetch_next()`
 ở `core/background_music.py` (0 caller trong repo, cơ chế prefetch nhạc
 nền đã bỏ hoàn toàn từ trước, hàm này chỉ còn là xác chết `return None`).
 Không đụng `core/news_engine.py::_kick_off_prefetch()` (prefetch CHUNK

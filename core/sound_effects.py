@@ -72,20 +72,3 @@ def generate_news_stinger_pcm(sample_rate: int = PYTGCALLS_RATE,
 
     mono = head + n1 + gap1 + n2 + gap2 + n3 + tail
     return _to_stereo_pcm(mono, channels)
-
-
-def generate_ping_pong_pcm(sample_rate: int = PYTGCALLS_RATE,
-                            channels: int = PYTGCALLS_CHANNELS) -> bytes:
-    """Alias giữ tên cũ cho tương thích với code legacy."""
-    return generate_news_stinger_pcm(sample_rate=sample_rate, channels=channels)
-
-
-def pad_tts_pcm_head(pcm_data: bytes, duration_s: float = 0.05,
-                     sample_rate: int = PYTGCALLS_RATE, channels: int = PYTGCALLS_CHANNELS) -> bytes:
-    """Helper: Đệm 0.05s khoảng lặng vào ĐẦU dữ liệu giọng đọc TTS.
-    Dùng hàm này đệm PCM giọng đọc trước khi gọi play_pcm() để triệt tiêu 100% tiếng pip.
-    """
-    if not pcm_data:
-        return b""
-    silence_bytes = _to_stereo_pcm(_silence(duration_s, sample_rate), channels)
-    return silence_bytes + pcm_data

@@ -269,11 +269,11 @@ class VoiceManager:
             # đây là đúng chỗ cần sửa (xem docstring đầu file).
             # py-tgcalls 3.0.x: join_as PHẢI là InputPeer thật, không phải raw
             # int (xem _resolve_join_as() — nguyên nhân gốc bug chat_id cũ).
-            config = None
+            cfg = None
             if join_as_channel:
                 join_as = await self._resolve_join_as(channel_id)
-                config = GroupCallConfig(join_as=join_as)
-            await self._app.play(channel_id, stream, config=config)
+                cfg = GroupCallConfig(join_as=join_as)
+            await self._app.play(channel_id, stream, config=cfg)
             log.info(f"[{channel_id}] Đang phát ({len(pcm_bytes)} bytes PCM).")
             self._seed_listener_snapshot(channel_id)
         except Exception as e:
@@ -391,6 +391,32 @@ class VoiceManager:
             await self._app.leave_call(channel_id)
         except Exception as e:
             log.warning(f"[{channel_id}] Lỗi khi rời voice chat (có thể đã rời sẵn): {e}")
+
+    async def stop_all(self) -> None:
+        """[v0.6.8] Rời TOÀN BỘ voice chat đang tham gia — gọi lúc shutdown
+        app (main.py) TRƯỚC KHI disconnect Telethon client. Trước bản này,
+        main.py gọi `voice.stop_all()` qua `hasattr()` guard nhưng method
+        này CHƯA TỪNG được định nghĩa — hasattr luôn False nên toàn bộ
+        bước dọn dẹp voice chat lúc shutdown bị bỏ qua âm thầm, khiến
+        pytgcalls còn call/connection sống ngay lúc Telethon client bị
+        disconnect đột ngột ngay sau đó (nghi ngờ liên quan lỗi
+        'RuntimeError: coroutine ignored GeneratorExit' ở
+        Connection._recv_loop bro báo lúc shutdown/restart — xem
+        CHANGELOG [0.6.8])."""
+        try:
+            active = await self._app.group_calls
+        except Exception as e:
+            log.warning(f"[VoiceManager] Không lấy được danh sách voice chat đang active lúc shutdown: {e}")
+            return
+        channel_ids = list(active.keys())
+        if not channel_ids:
+            return
+        log.info(f"[VoiceManager] Rời {len(channel_ids)} voice chat đang active trước khi shutdown...")
+        for channel_id in channel_ids:
+            try:
+                await self.stop(channel_id)
+            except Exception as e:
+                log.warning(f"[{channel_id}] Lỗi rời voice chat lúc shutdown: {e}")
 
     async def pause(self, channel_id: int) -> None:
         await self._app.pause(channel_id)

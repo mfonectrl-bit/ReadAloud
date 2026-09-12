@@ -49,7 +49,9 @@ class ChannelState:
     async def set_mode(self, mode: str) -> None:
         await self._r.set(_k(self.channel_id, "mode"), mode)
 
-    # --- playback state: "idle" | "playing" | "paused" ---
+    # --- playback state: "idle" | "playing" (KHÔNG có "paused" — tắt nhạc
+    # nền dùng cờ music_muted riêng, không đổi state này, xem
+    # NewsEngine.cmd_pause()/cmd_resume()) ---
     async def get_playback(self) -> str:
         val = await self._r.get(_k(self.channel_id, "playback"))
         return val.decode() if isinstance(val, bytes) else (val or "idle")
