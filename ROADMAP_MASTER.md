@@ -2,6 +2,16 @@
 
 ## Rà soát 2026-09-12
 
+- [ ] 🔴 Deploy v0.6.4, xoá biến env `BGMUSIC_URLS` khỏi Railway (không
+      còn được code dùng nữa — xem CHANGELOG [0.6.4]).
+- [ ] 🔴 Deploy v0.6.4, đăng thử 1 link nhạc mới (hoặc 1 file audio
+      mới) vào kênh nhạc Telegram MÀ KHÔNG restart/redeploy app — xác
+      nhận live listener nhận + phát được bài đó (verify mới chỉ có
+      test giả lập, chưa có log Railway thật).
+- [ ] 🔴 Deploy v0.6.4, thử đăng 1 tin có NHIỀU link nhạc gộp chung
+      (mỗi link 1 dòng) — xác nhận cả 2/3 link đều được nhận vào pool,
+      không chỉ link đầu tiên.
+
 - [ ] 🔴 Deploy v0.6.3, rời hết voice chat (kể cả userbot vẫn còn trong
       call) xem sau ~15s có tự `pause()` không (banner "Phát trực tiếp"
       PHẢI còn nguyên, không được biến mất) — xem CHANGELOG [0.6.3].

@@ -5,10 +5,21 @@ core/background_music.py — Danh sách nhạc nền/quảng cáo audio, phát T
 tin mới về là ngắt NGAY, không đợi hết bài nhạc (xem
 NewsEngine.handle_new_message()).
 
-Nguồn (dùng chung 1 pool, phát tuần tự theo thứ tự):
-  1. Kênh Telegram trong config.BGMUSIC_TELEGRAM_CHANNEL — ưu tiên trước.
-  2. Link URL trong config.BGMUSIC_URLS — tải về cache cục bộ ĐÚNG 1 LẦN
-     lúc khởi động, các lần phát sau dùng lại cache. Phát sau nguồn Telegram.
+Nguồn (dùng chung 1 pool, phát tuần tự theo thứ tự) — [v0.6.4] CHỈ CÒN 1
+kênh Telegram DUY NHẤT trong config.BGMUSIC_TELEGRAM_CHANNEL, đọc CẢ 2
+kiểu nội dung trong đó:
+  1. File audio đính kèm (giữ nguyên từ trước — tải + convert khi cần).
+  2. Link URL nhạc dán TRỰC TIẾP trong nội dung tin nhắn — KHÔNG bắt buộc
+     format cố định: 1 tin nhiều link (mỗi link 1 dòng hoặc cách nhau bởi
+     khoảng trắng) hoặc 1 tin 1 link đều được, tự dò bằng regex bắt mọi
+     chuỗi bắt đầu http(s)://.
+Đã BỎ HẲN biến env BGMUSIC_URLS (link cấu hình cứng, đổi/thêm phải
+redeploy) — quản lý nhạc chỉ còn đúng 1 nơi: kênh Telegram này.
+
+Quét toàn bộ (tối đa 500 tin gần nhất) đúng 1 lần lúc khởi động
+(load_telegram_source(), gọi từ main.py) để có baseline, SAU ĐÓ tự lắng
+nghe tin nhắn MỚI trong kênh này (Telethon NewMessage) để nhận file/link
+nhạc đăng thêm NGAY LẬP TỨC — không cần restart hay redeploy app.
 
 Đã BỎ hoàn toàn cơ chế prefetch/ready_buffer ngầm — tải và convert
 trực tiếp khi cần phát nhạc để tránh vấp/dồn tiếng/tua nhanh do tranh chấp CPU.
@@ -18,9 +29,11 @@ import asyncio
 import glob
 import hashlib
 import os
+import re
 from typing import List, Optional
 
 import requests
+from telethon import events
 
 import config
 from logger import get_logger
@@ -34,6 +47,18 @@ _CACHE_DIR = "/tmp/bgmusic_cache"
 _DOWNLOAD_TIMEOUT = 30   # giây — nhạc/quảng cáo thường vài MB, không cần lâu hơn
 _TELEGRAM_SCAN_LIMIT = 500   # quét tối đa bấy nhiêu tin gần nhất trong kênh nhạc
 _MAX_CACHE_SIZE_MB = 300   # Giới hạn dung lượng tối đa cho thư mục cache nhạc nền
+# [v0.6.4] Bắt link nhạc dán trong nội dung tin — flexible, không ép format:
+# khớp mọi chuỗi bắt đầu http(s):// tới khi gặp khoảng trắng/xuống dòng.
+_URL_RE = re.compile(r"https?://\S+")
+
+
+def _extract_urls(text: Optional[str]) -> List[str]:
+    """Tách TẤT CẢ link http(s) có trong 1 đoạn text — 1 tin có thể có
+    nhiều link (mỗi link 1 dòng hay cách nhau bởi khoảng trắng đều được)
+    hoặc chỉ 1 link, không bắt buộc format cố định."""
+    if not text:
+        return []
+    return _URL_RE.findall(text)
 
 
 class BackgroundMusicLibrary:
@@ -83,43 +108,18 @@ class BackgroundMusicLibrary:
     def __init__(self, telethon_client=None):
         self.clear_cache()  # Tự động dọn dẹp cache cũ khi ứng dụng khởi chạy
 
-        self._url_tracks: List[str] = []          # đã tải sẵn, local path, sync
         self._client = telethon_client
         self._tg_channel_entity = None
-        self._tg_message_ids: List[int] = []       # CHƯA tải, chỉ lưu ID
+        self._tg_message_ids: List[int] = []       # CHƯA tải, chỉ lưu ID (file audio đính kèm)
+        self._tg_urls: List[str] = []               # [v0.6.4] link nhạc dán trong nội dung tin
         self._seq_index = 0                        # index tuần tự (round-robin)
-
-        self._download_urls()
-        total = len(self._url_tracks) + len(self._tg_message_ids)
-        if total:
-            log.info(f"[BackgroundMusic] Sẵn sàng {total} bài nhạc nền/quảng cáo "
-                     f"({len(self._url_tracks)} từ URL, {len(self._tg_message_ids)} chờ quét kênh Telegram).")
-
-    def _download_urls(self) -> None:
-        if not config.BGMUSIC_URLS:
-            return
-        os.makedirs(_CACHE_DIR, exist_ok=True)
-        for url in config.BGMUSIC_URLS:
-            ext = os.path.splitext(url.split("?")[0])[1].lower()
-            if ext not in _AUDIO_EXTS:
-                ext = ".mp3"
-            fname = "url_" + hashlib.sha1(url.encode()).hexdigest()[:16] + ext
-            path = os.path.join(_CACHE_DIR, fname)
-            if os.path.exists(path):
-                self._url_tracks.append(path)
-                continue
-            try:
-                resp = requests.get(url, timeout=_DOWNLOAD_TIMEOUT)
-                resp.raise_for_status()
-                with open(path, "wb") as f:
-                    f.write(resp.content)
-                self._url_tracks.append(path)
-                log.info(f"[BackgroundMusic] Đã tải về cache: {url}")
-            except Exception as e:
-                log.warning(f"[BackgroundMusic] Không tải được '{url}', bỏ qua nguồn này: {e}")
+        self._live_listener_registered = False
 
     async def load_telegram_source(self) -> None:
-        """Quét kênh Telegram chứa nhạc — gọi 1 lần lúc khởi động."""
+        """Quét kênh Telegram chứa nhạc — gọi 1 lần lúc khởi động để có
+        baseline (file audio đính kèm + link nhạc dán trong nội dung tin),
+        sau đó tự đăng ký lắng nghe tin MỚI (xem _register_live_listener())
+        để nhận file/link đăng thêm SAU đó ngay lập tức, không cần restart."""
         if not self._client or not config.BGMUSIC_TELEGRAM_CHANNEL:
             return
         try:
@@ -130,6 +130,8 @@ class BackgroundMusicLibrary:
             return
         self._tg_channel_entity = entity
         ids = []
+        urls: List[str] = []
+        seen_urls = set()
         try:
             async for msg in self._client.iter_messages(entity, limit=_TELEGRAM_SCAN_LIMIT):
                 if msg.voice:
@@ -140,17 +142,57 @@ class BackgroundMusicLibrary:
                 )
                 if is_audio:
                     ids.append(msg.id)
+                for url in _extract_urls(msg.message):
+                    if url not in seen_urls:
+                        seen_urls.add(url)
+                        urls.append(url)
         except Exception as e:
             log.warning(f"[BackgroundMusic] Lỗi quét kênh nhạc: {e}")
             return
         self._tg_message_ids = ids
+        self._tg_urls = urls
         self._seq_index = 0
         log.info(f"[BackgroundMusic] Quét kênh nhạc '{config.BGMUSIC_TELEGRAM_CHANNEL}': "
-                 f"tìm thấy {len(ids)} file audio.")
+                 f"{len(ids)} file audio + {len(urls)} link nhạc "
+                 f"(tổng {self._pool_size()} bài).")
+        self._register_live_listener()
+
+    def _register_live_listener(self) -> None:
+        """[v0.6.4] Lắng nghe tin nhắn MỚI trong kênh nhạc để tự thêm
+        file/link nhạc đăng SAU lúc khởi động vào pool ngay lập tức —
+        không cần restart/redeploy app. Chỉ đăng ký ĐÚNG 1 LẦN (phòng khi
+        load_telegram_source() lỡ bị gọi lại nhiều lần)."""
+        if self._live_listener_registered or not self._client or not self._tg_channel_entity:
+            return
+        self._live_listener_registered = True
+
+        @self._client.on(events.NewMessage(chats=self._tg_channel_entity))
+        async def _on_new_music_message(event):
+            msg = event.message
+            if msg.voice:
+                return
+            is_audio = bool(msg.audio) or (
+                msg.document and msg.document.mime_type
+                and msg.document.mime_type.startswith("audio/")
+            )
+            added_audio = 0
+            if is_audio and msg.id not in self._tg_message_ids:
+                self._tg_message_ids.append(msg.id)
+                added_audio = 1
+            added_urls = 0
+            for url in _extract_urls(msg.message):
+                if url not in self._tg_urls:
+                    self._tg_urls.append(url)
+                    added_urls += 1
+            if added_audio or added_urls:
+                log.info(f"[BackgroundMusic] Tin mới trong kênh nhạc: "
+                         f"+{added_audio} file audio, +{added_urls} link "
+                         f"(tổng pool: {self._pool_size()} bài).")
 
     async def _download_telegram_message(self, message_id: int) -> Optional[str]:
         """Tải + convert trực tiếp khi được gọi."""
-        existing = glob.glob(os.path.join(_CACHE_DIR, f"tg_{message_id}_converted.wav"))
+        cache_key = f"tg_{message_id}"
+        existing = glob.glob(os.path.join(_CACHE_DIR, f"{cache_key}_converted.wav"))
         if existing:
             # Cập nhật mtime để ghi nhận bài này vừa được truy cập/phát gần đây
             os.utime(existing[0], None)
@@ -163,20 +205,48 @@ class BackgroundMusicLibrary:
             os.makedirs(_CACHE_DIR, exist_ok=True)
 
             ext = msg.file.ext if (msg.file and msg.file.ext) else ".mp3"
-            raw_dest = os.path.join(_CACHE_DIR, f"tg_{message_id}_raw{ext}")
+            raw_dest = os.path.join(_CACHE_DIR, f"{cache_key}_raw{ext}")
 
             path = await download_media_fast(self._client, msg, raw_dest)
             if not path or not os.path.exists(path):
                 return None
 
-            return await self._finish_convert(path, message_id)
+            return await self._finish_convert(path, cache_key)
         except Exception as e:
             log.warning(f"[BackgroundMusic] Không tải/convert được tin nhắn nhạc id={message_id}: {e}")
             return None
 
-    async def _finish_convert(self, raw_path: str, message_id: int) -> Optional[str]:
-        """Convert file raw -> WAV chuẩn theo PYTGCALLS_RATE (ffmpeg)."""
-        wav_dest = os.path.join(_CACHE_DIR, f"tg_{message_id}_converted.wav")
+    async def _download_url_track(self, url: str) -> Optional[str]:
+        """[v0.6.4] Tải + convert 1 link nhạc dán trong tin nhắn — TƯƠNG TỰ
+        _download_telegram_message() nhưng nguồn là HTTP request thay vì
+        Telethon download. Cache theo hash của URL (không tải lại nếu đã
+        có sẵn), request chạy trong thread riêng (asyncio.to_thread) để
+        không block event loop chính lúc đang phát audio kênh khác."""
+        cache_key = "url_" + hashlib.sha1(url.encode()).hexdigest()[:16]
+        existing = glob.glob(os.path.join(_CACHE_DIR, f"{cache_key}_converted.wav"))
+        if existing:
+            os.utime(existing[0], None)
+            return existing[0]
+        ext = os.path.splitext(url.split("?")[0].split("#")[0])[1].lower()
+        if ext not in _AUDIO_EXTS:
+            ext = ".mp3"
+        raw_dest = os.path.join(_CACHE_DIR, f"{cache_key}_raw{ext}")
+        try:
+            os.makedirs(_CACHE_DIR, exist_ok=True)
+            resp = await asyncio.to_thread(requests.get, url, timeout=_DOWNLOAD_TIMEOUT)
+            resp.raise_for_status()
+            with open(raw_dest, "wb") as f:
+                f.write(resp.content)
+        except Exception as e:
+            log.warning(f"[BackgroundMusic] Không tải được link nhạc '{url}': {e}")
+            return None
+        return await self._finish_convert(raw_dest, cache_key)
+
+    async def _finish_convert(self, raw_path: str, cache_key: str) -> Optional[str]:
+        """Convert file raw -> WAV chuẩn theo PYTGCALLS_RATE (ffmpeg).
+        cache_key: tiền tố file cache, VD "tg_123" (tin nhắn kênh) hoặc
+        "url_ab12cd34..." (link nhạc, hash của URL)."""
+        wav_dest = os.path.join(_CACHE_DIR, f"{cache_key}_converted.wav")
         ok = await convert_file_to_wav48k(raw_path, wav_dest)
 
         if os.path.exists(raw_path):
@@ -186,14 +256,14 @@ class BackgroundMusicLibrary:
                 pass
 
         if ok and os.path.exists(wav_dest):
-            log.info(f"[BackgroundMusic] Đã convert nhạc Telegram (msg id={message_id}) -> WAV {PYTGCALLS_RATE // 1000}kHz.")
+            log.info(f"[BackgroundMusic] Đã convert nhạc ({cache_key}) -> WAV {PYTGCALLS_RATE // 1000}kHz.")
             # Dọn dẹp tự động nếu tổng folder vượt ngưỡng 500MB
             self._check_and_cleanup_cache()
             return wav_dest
         return None
 
     def _pool_size(self) -> int:
-        return len(self._tg_message_ids) + len(self._url_tracks)
+        return len(self._tg_message_ids) + len(self._tg_urls)
 
     async def pick_random(self) -> Optional[str]:
         """Lấy bài tiếp theo theo round-robin trực tiếp, không qua buffer/prefetch.
@@ -213,9 +283,10 @@ class BackgroundMusicLibrary:
                 if path and os.path.exists(path):
                     return path
             else:
-                url_path = self._url_tracks[idx - tg_count]
-                if url_path and os.path.exists(url_path):
-                    return url_path
+                url = self._tg_urls[idx - tg_count]
+                path = await self._download_url_track(url)
+                if path and os.path.exists(path):
+                    return path
         return None
 
     async def prefetch_next(self) -> Optional[str]:

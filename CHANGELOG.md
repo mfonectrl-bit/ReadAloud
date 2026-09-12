@@ -2,6 +2,75 @@
 
 ---
 
+## [0.6.4] — 2026-09-12 — Bỏ `BGMUSIC_URLS`, đọc link nhạc trực tiếp từ kênh Telegram (live, không cần restart)
+
+### Yêu cầu
+Bro muốn bỏ biến env `BGMUSIC_URLS` (link nhạc cấu hình cứng — mỗi lần
+thêm/đổi link phải redeploy mới nhận) vì bất tiện, phải quản lý nguồn
+nhạc ở 2 nơi (env var + kênh Telegram file audio). Chuyển hẳn sang đọc
+link nhạc TRỰC TIẾP trong nội dung tin nhắn đăng trên kênh Telegram
+nhạc, dán 1 tin nhiều link hay 1 tin 1 link đều được (không ép format
+cố định), và cần nhận link/file mới đăng thêm NGAY, không cần restart
+app.
+
+### Thay đổi
+- `core/background_music.py`:
+  - Bỏ hẳn `_url_tracks` + `_download_urls()` (tải link từ
+    `config.BGMUSIC_URLS` lúc khởi tạo).
+  - Thêm `_extract_urls(text)` — regex `https?://\S+`, tách được nhiều
+    link trong cùng 1 tin (mỗi link 1 dòng hay cách nhau bởi khoảng
+    trắng) hoặc chỉ 1 link.
+  - `load_telegram_source()`: quét kênh nhạc lúc khởi động lấy CẢ file
+    audio đính kèm (`_tg_message_ids`, giữ nguyên cơ chế cũ) LẪN link
+    dán trong nội dung tin (`_tg_urls`, mới) — vẫn đúng 1 lần, tối đa
+    500 tin gần nhất.
+  - Thêm `_register_live_listener()`: đăng ký `events.NewMessage(chats=
+    <kênh nhạc>)` ngay sau khi quét xong baseline — tin mới đăng thêm
+    (file audio hoặc link) được thêm vào pool NGAY LẬP TỨC, không cần
+    restart/redeploy. Có cờ `_live_listener_registered` chống đăng ký
+    trùng, dedup theo id/url tránh thêm lặp.
+  - Thêm `_download_url_track(url)` — tải + convert 1 link nhạc, tương
+    tự `_download_telegram_message()` nhưng dùng `requests.get` (chạy
+    trong `asyncio.to_thread` để không chặn event loop) thay vì
+    Telethon download. Cache theo hash SHA1 của URL, không tải lại nếu
+    đã có sẵn.
+  - Generalize `_finish_convert()` để dùng chung cho cả 2 nguồn (nhận
+    `cache_key` thay vì `message_id` cố định).
+  - `_pool_size()` / `pick_random()` cập nhật dùng `_tg_urls` thay
+    `_url_tracks`, round-robin xuyên suốt cả 2 loại nguồn.
+- `config.py`: xoá `_load_bgmusic_urls()` + biến `BGMUSIC_URLS`. Cập
+  nhật comment mô tả nguồn nhạc chỉ còn 1 nơi duy nhất:
+  `BGMUSIC_TELEGRAM_CHANNEL`.
+- `.env.example`: xoá dòng `BGMUSIC_URLS=` đã lỗi thời, cập nhật mô tả
+  `BGMUSIC_TELEGRAM_CHANNEL` (hỗ trợ cả file audio lẫn link dán trong
+  tin).
+
+### Verify
+- Compile sạch cả `config.py` và `core/background_music.py`.
+- Rà toàn bộ codebase: không còn nơi nào tham chiếu `BGMUSIC_URLS` /
+  `_url_tracks` / `_download_urls` (chỉ còn trong comment giải thích đã
+  bỏ).
+- Đối chiếu handler catch-all `@user_client.on(events.NewMessage())` ở
+  `core/telethon_bot.py` (dùng cho tin kênh tin tức đã `/attach`): tự
+  lọc `channels.get(event.chat_id)` → trả `None` với kênh nhạc (không
+  `/attach` như kênh tin) → **không xung đột** với live listener mới
+  của kênh nhạc.
+- Test giả lập (mock Telethon client + `requests.get` + ffmpeg
+  convert), verify:
+  - Quét baseline đúng: bắt cả file audio lẫn nhiều link trong 1 tin.
+  - Live listener bắt tin mới (audio + link), dedup đúng khi tin trùng
+    lặp đăng lại.
+  - `pick_random()` round-robin đủ vòng qua tất cả nguồn, không lặp
+    trước khi hết 1 vòng.
+  - Cache hoạt động đúng: gọi lại `pick_random()` vòng 2 không tải lại
+    file đã cache (đếm số lần gọi `requests.get`/tải Telethon không
+    tăng).
+- 🔴 CHƯA có log Railway thật SAU khi deploy bản này — cần bro xác
+  nhận: xoá `BGMUSIC_URLS` khỏi env Railway (không còn dùng nữa), đăng
+  thử 1 link nhạc mới vào kênh nhạc mà KHÔNG restart app, nghe xem có
+  phát bài đó không (xác nhận live listener hoạt động thật trên
+  Railway, không chỉ đúng trong test giả lập).
+
 ## [0.6.3] — 2026-09-12 — Tự pause/resume khi vắng người nghe (tiết kiệm tài nguyên)
 
 ### Yêu cầu

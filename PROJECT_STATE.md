@@ -1,7 +1,27 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-12
-**Current version:** v0.6.3 — Tự pause/resume khi vắng người nghe (tiết
+**Current version:** v0.6.4 — Bỏ `BGMUSIC_URLS`, đọc link nhạc trực
+tiếp từ kênh Telegram (live, không cần restart). Trước bản này, nhạc
+nền lấy từ 2 nguồn: kênh Telegram (file audio) + biến env `BGMUSIC_URLS`
+(link cấu hình cứng, đổi/thêm phải redeploy) — bro thấy bất tiện vì
+phải quản lý nhạc ở 2 nơi. Giờ CHỈ CÒN 1 nguồn duy nhất:
+`BGMUSIC_TELEGRAM_CHANNEL`, đọc CẢ file audio đính kèm LẪN link nhạc
+dán trực tiếp trong nội dung tin (1 tin nhiều link hay 1 tin 1 link đều
+được, tự dò bằng regex, không ép format). Quét baseline lúc khởi động
+(như cũ, tối đa 500 tin gần nhất) SAU ĐÓ tự đăng ký live listener
+(Telethon `NewMessage`) để nhận file/link đăng thêm NGAY LẬP TỨC —
+không cần restart/redeploy nữa. Đã verify bằng test giả lập (mock
+Telethon client + HTTP + ffmpeg convert): quét baseline đúng, live
+listener bắt tin mới + dedup đúng, round-robin đủ vòng không lặp, cache
+không tải lại file đã có. Đã xoá sạch `BGMUSIC_URLS` khỏi
+`config.py`/`.env.example`, rà lại toàn bộ codebase không còn nơi nào
+tham chiếu biến/hàm cũ. 🔴 CHƯA có log Railway thật SAU khi deploy bản
+này — cần bro xác nhận: xoá `BGMUSIC_URLS` khỏi env Railway (không còn
+dùng), đăng thử 1 link nhạc mới vào kênh nhạc mà KHÔNG restart app,
+nghe xem có phát bài đó không. Xem CHANGELOG [0.6.4].
+
+**Trước đó (v0.6.3):** — Tự pause/resume khi vắng người nghe (tiết
 kiệm tài nguyên). Cơ chế: dùng event `filters.call_participant()` +
 `get_participants()` có sẵn của `py-tgcalls==3.0.0rc3` để biết ai đang
 thật sự nghe voice chat, LỌC BỎ chính userbot (do `join_as_channel=True`
