@@ -409,14 +409,10 @@ class NewsEngine:
         return True
 
     async def on_stream_end(self) -> None:
-        if self._ignore_stream_ends > 0:
-            self._ignore_stream_ends -= 1
-            log.info(f"[{self.channel_id}] on_stream_end bỏ qua (còn ignore={self._ignore_stream_ends}).")
-            return
-
         async with self._stream_end_lock:
             if self._ignore_stream_ends > 0:
                 self._ignore_stream_ends -= 1
+                log.info(f"[{self.channel_id}] on_stream_end bỏ qua (còn ignore={self._ignore_stream_ends}).")
                 return
             await self._on_stream_end_locked()
 
