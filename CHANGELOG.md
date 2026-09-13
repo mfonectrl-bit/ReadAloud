@@ -2,6 +2,70 @@
 
 ---
 
+## [0.6.13] — 2026-09-13 — Fix tự resume treo im sau lần vắng người thứ 2 trở đi
+
+### Yêu cầu
+Bro báo: cơ chế tự pause khi vắng người (v0.6.3) hoạt động đúng, nhưng
+lúc vào lại thì "im luôn không chạy" — không tự bật lại như mong đợi.
+
+### Bằng chứng từ log thật bro gửi
+- `04:48:46` — hết người nghe → tự pause đúng. ✅
+- `05:10:33` — có người vào lại → **"Có người vào nghe lại — đã resume."**
+  ✅ (lần vắng người ĐẦU TIÊN, event JOINED của pytgcalls bắn đúng).
+- `05:20:48` — hết người nghe LẦN 2 → tự pause đúng lần nữa. ✅
+- Từ `05:21:39` tới hết log (hơn 1 tiếng sau, `06:32:17`) — liên tục
+  "Bỏ qua tin mới... không có ai đang nghe", **KHÔNG BAO GIỜ** xuất hiện
+  lại dòng "Có người vào nghe lại" dù bro xác nhận đã vào lại nghe. ❌
+
+### Phân tích
+Cơ chế tự resume (v0.6.3) hoàn toàn phụ thuộc vào 1 sự kiện đẩy
+(push event) duy nhất từ pytgcalls: `filters.call_participant()` bắn
+JOINED khi có người tham gia. Log cho thấy event này hoạt động đúng ở
+lần vắng người đầu tiên nhưng **không bao giờ bắn lại** từ lần thứ 2 trở
+đi, dù `pause()` vẫn chạy đúng mỗi lần (không phải lỗi ở khâu pause/dọn
+state). Nghi ngờ hợp lý (chưa thể verify 100% vì không có shell vào
+Railway để soi native binding của ntgcalls): khi call đang ở trạng thái
+`pause()` native, thư viện có thể không còn đẩy đều đặn participant
+update như lúc đang phát bình thường — dựa hoàn toàn vào 1 event duy
+nhất để phát hiện "có người quay lại" là không đủ tin cậy trong trạng
+thái paused.
+
+### Đã sửa (đã xác nhận hướng + khoảng poll với bro trước khi làm)
+`core/news_engine.py`: thêm lưới an toàn **polling định kỳ mỗi 20 giây**
+(`IDLE_POLL_INTERVAL_S`) trong lúc đang idle — chủ động hỏi lại
+participants THẬT qua `voice.refresh_listeners()` (method đã có sẵn từ
+[0.6.3], trước giờ chỉ dùng đúng 1 lần lúc mới join, giờ tái dùng thêm ở
+đây), KHÔNG phụ thuộc hoàn toàn vào event JOINED nữa:
+- `_enter_idle()`: bật `_idle_poll_task` song song với debounce/pause.
+- `_idle_poll_loop()`: mỗi 20s hỏi lại `refresh_listeners()`, phát hiện
+  có người thật thì tự gọi `_resume_after_idle()` ngay, không cần đợi
+  event.
+- `_resume_after_idle()`: luôn hủy `_idle_poll_task` (dù resume tới từ
+  event hay từ chính poll loop) — tránh 2 đường cùng gọi `resume()`.
+- `_cancel_idle_poll()` (helper dùng chung): hủy sạch ở mọi lối ra khỏi
+  idle — resume thật, `/stop`, `/reconnect`/tự rejoin do call bị đóng
+  ngoài ý muốn ([0.6.10]) — không để task rơi rớt chạy ngầm vô ích.
+- Cơ chế event JOINED CŨ vẫn giữ nguyên làm đường chính (resume tức
+  thì khi hoạt động, như log lần 1 đã chứng minh) — polling chỉ là lưới
+  dự phòng, tối đa chậm thêm ~20s so với event nếu event không bắn.
+
+### Đã verify (mock, không cần Railway)
+- Tái hiện đúng kịch bản bug: event JOINED không bao giờ bắn lại →
+  polling PHẢI tự phát hiện và resume trong vòng 1 chu kỳ poll — PASS.
+- Đối chứng: event JOINED vẫn hoạt động bình thường → resume xảy ra TỨC
+  THÌ qua event (không đợi hết chu kỳ poll), poll task bị huỷ sạch ngay
+  sau đó — PASS.
+- Race condition: event và poll cùng lúc phát hiện gần như đồng thời →
+  chỉ gọi `voice.resume()` ĐÚNG 1 LẦN, không resume trùng lặp — PASS.
+- Chạy lại toàn bộ test cũ (idle-pause debounce, tôn trọng music_muted,
+  cmd_reconnect sau fix [0.6.10]) — không hồi quy.
+- 🔴 CHƯA có log Railway thật xác nhận hết hẳn — cần bro: để vắng người
+  đủ lâu cho tự pause, đợi qua lần vắng người THỨ 2 (đúng kịch bản lỗi
+  cũ), vào lại nghe thử xem có tự resume trong vòng ~20s không (thay vì
+  treo im như trước).
+
+---
+
 ## [0.6.11] — 2026-09-12 — Thêm watchdog đo độ trễ event loop (chỉ để verify nghi vấn CPU host bị throttle, KHÔNG fix gì)
 
 ### Bối cảnh

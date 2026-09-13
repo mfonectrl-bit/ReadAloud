@@ -1,7 +1,28 @@
 # PROJECT STATE — News Voice Bot
 
-**Last updated:** 2026-09-12
-**Current version:** v0.6.11 — Thêm watchdog đo độ trễ event loop, CHỈ
+**Last updated:** 2026-09-13
+**Current version:** v0.6.13 — Fix tự resume treo im (không tự bật lại
+sau khi có người vào nghe) từ lần vắng người thứ 2 trở đi. Nguyên nhân
+xác nhận qua log thật: cơ chế tự resume (v0.6.3) phụ thuộc HOÀN TOÀN vào
+1 event JOINED duy nhất của pytgcalls — event này chạy đúng lần đầu
+nhưng không bao giờ bắn lại từ lần vắng người thứ 2 (nghi ngờ do call
+đang ở trạng thái `pause()` native khiến thư viện không đẩy đều đặn
+participant update — chưa verify được 100% vì không có shell Railway).
+Đã thêm lưới an toàn: poll lại participants thật mỗi 20 giây
+(`voice.refresh_listeners()`, đã có sẵn từ [0.6.3]) trong lúc đang idle,
+không phụ thuộc hoàn toàn vào event nữa — event JOINED vẫn là đường
+chính (resume tức thì khi hoạt động), poll chỉ là dự phòng (chậm tối đa
+~20s nếu event không bắn). Đã verify bằng test mock: tái hiện đúng bug
+(event không bắn → poll tự phát hiện), đối chứng event vẫn hoạt động
+bình thường thì resume tức thì không đợi poll, và event+poll cùng lúc
+không gây resume trùng lặp. Chạy lại toàn bộ test cũ — không hồi quy.
+🔴 CHƯA có log Railway thật xác nhận hết hẳn — cần bro để vắng người qua
+lần thứ 2 rồi vào lại thử xem có tự resume trong ~20s không. Xem đầy đủ
+CHANGELOG [0.6.13].
+
+---
+
+**Trước đó (v0.6.11):** Thêm watchdog đo độ trễ event loop, CHỈ
 để verify (không fix gì) nghi vấn CPU host Railway bị giới hạn/throttle
 đúng lúc khựng-tua-nhanh. Bối cảnh: đã thử đủ 3 mức `PYTGCALLS_RATE`
 (24000/41000/48000Hz qua các bản 0.6.5-0.6.6) mà hiện tượng khựng vẫn y

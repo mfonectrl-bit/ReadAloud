@@ -1,5 +1,18 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-13 (v0.6.13 — fix tự resume treo im)
+
+- [ ] 🔴 QUAN TRỌNG NHẤT: Deploy v0.6.13, để vắng người tự pause (>15s),
+      vào lại nghe thử — xác nhận tự resume trong ~20s. Lặp lại thêm 1-2
+      chu kỳ vắng/vào lại nữa (đúng kịch bản lỗi cũ chỉ hỏng từ lần 2 trở
+      đi) để chắc chắn không chỉ fix được lần đầu.
+- [ ] 🔴 Theo dõi log xem event JOINED gốc (dòng "Có người vào nghe lại —
+      đã resume." xuất hiện gần NGAY khi vào lại) có tự hoạt động lại
+      được ở 1 số lần không, hay luôn phải đợi qua polling (~20s) — nếu
+      luôn phải đợi polling thì xác nhận thêm nghi vấn pytgcalls không
+      đẩy participant update khi call đang pause() native (xem CHANGELOG
+      [0.6.13]).
+
 ## Rà soát 2026-09-12 (v0.6.11 — watchdog verify CPU host throttle)
 
 - [ ] 🔴 QUAN TRỌNG NHẤT: Deploy v0.6.11, nghe tới lúc gặp khựng-tua-nhanh

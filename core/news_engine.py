@@ -41,6 +41,10 @@ _CHIME_TO_READ_DELAY_S = 1.0
 # pause/resume nháy liên tục. Xác nhận với bro — xem PROJECT_STATE.md.
 IDLE_PAUSE_DEBOUNCE_SECONDS = 15.0
 
+# [v0.6.13] Khoảng poll backup trong lúc đang idle — xem docstring
+# NewsEngine._idle_poll_loop(). Xác nhận với bro: 20 giây.
+IDLE_POLL_INTERVAL_S = 20.0
+
 
 def clean_for_speech(text: str) -> str:
     """Làm sạch text trước TTS: bỏ mã GM*, thay link bằng câu ngắn."""
@@ -85,6 +89,13 @@ class NewsEngine:
         self._idle = False                      # True = đang pause do vắng người
         self._idle_debounce_task: Optional["asyncio.Task"] = None
         self._was_playing_before_idle = False   # có gì đang phát lúc bắt đầu idle không
+        # [v0.6.13] Backup polling (xem _idle_poll_loop()) — event JOINED
+        # từ pytgcalls đã ghi nhận KHÔNG bắn lại lần 2 trở đi khi call đang
+        # ở trạng thái pause() native (log thật bro gửi: lần 1 tự resume
+        # đúng qua event, lần 2 treo im hơn 1 tiếng dù có người vào lại).
+        # Không thay thế cơ chế event (vẫn resume tức thì nếu event bắn
+        # được) — chỉ là lưới an toàn hỏi lại participants thật định kỳ.
+        self._idle_poll_task: Optional["asyncio.Task"] = None
 
         self._notify = notify_cb or (lambda text: asyncio.sleep(0))
         self._refresh_panel = panel_refresh_cb or (lambda cid: asyncio.sleep(0))
@@ -544,6 +555,15 @@ class NewsEngine:
             return "⏭ Đã chuyển bài kế." if ok else "📭 Hết hàng đợi."
         return "⏭ Đã dừng bài hiện tại — dùng /list để chọn bài khác."
 
+    async def _cancel_idle_poll(self) -> None:
+        """[v0.6.13] Hủy task poll backup (nếu có) — gọi bất cứ khi nào
+        rời trạng thái idle theo bất kỳ đường nào (resume thật, /stop,
+        /reconnect, tự rejoin do call bị đóng ngoài ý muốn)."""
+        task = self._idle_poll_task
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+        self._idle_poll_task = None
+
     async def cmd_stop(self) -> str:
         self._cancel_chunk_prefetch()
         self._playing_music = False
@@ -556,6 +576,7 @@ class NewsEngine:
         if self._idle_debounce_task and not self._idle_debounce_task.done():
             self._idle_debounce_task.cancel()
         self._idle_debounce_task = None
+        await self._cancel_idle_poll()
         self._idle = False
         self._was_playing_before_idle = False
         return "⏹ Đã dừng đọc tin và rời voice chat."
@@ -602,6 +623,7 @@ class NewsEngine:
         if self._idle_debounce_task and not self._idle_debounce_task.done():
             self._idle_debounce_task.cancel()
         self._idle_debounce_task = None
+        await self._cancel_idle_poll()
         self._idle = False
         self._was_playing_before_idle = False
 
@@ -695,9 +717,40 @@ class NewsEngine:
         # Huỷ TTS đang chuẩn bị sẵn cho đoạn kế (nếu có) để không tốn API
         # Gemini vô ích khi chưa ai nghe — KHÔNG xoá self._chunk_queue.
         self._cancel_inflight_prefetch_only()
+        # [v0.6.13] Bật lưới an toàn poll định kỳ — xem _idle_poll_loop().
+        self._idle_poll_task = asyncio.create_task(self._idle_poll_loop())
+
+    async def _idle_poll_loop(self) -> None:
+        """[v0.6.13] Lưới an toàn cho việc phát hiện "có người quay lại
+        nghe" trong lúc đang idle/paused. Event JOINED từ pytgcalls là
+        đường CHÍNH (nhanh, gần như tức thì khi hoạt động) — nhưng log
+        thật bro gửi cho thấy: lần vắng người ĐẦU TIÊN, event bắn đúng và
+        tự resume ngay; lần vắng người THỨ HAI trở đi, event KHÔNG bao
+        giờ bắn lại nữa dù có người vào lại thật (treo im hơn 1 tiếng).
+        Nghi ngờ pytgcalls/Telegram không đẩy đều đặn participant update
+        khi call đang ở trạng thái pause() native — chưa có cách verify
+        sâu hơn (không có shell Railway), nên thêm lưới an toàn này thay
+        vì chỉ sửa phần ngọn: mỗi IDLE_POLL_INTERVAL_S giây, chủ động hỏi
+        lại participants THẬT qua voice.refresh_listeners() (đã có sẵn từ
+        [0.6.3], vốn chỉ dùng lúc mới join) — không phụ thuộc hoàn toàn
+        vào event nữa."""
+        try:
+            while self._idle:
+                await asyncio.sleep(IDLE_POLL_INTERVAL_S)
+                if not self._idle:
+                    return
+                has_listener = await self.voice.refresh_listeners(self.channel_id)
+                if has_listener:
+                    log.info(f"[{self.channel_id}] [idle-poll] Phát hiện có người nghe "
+                             f"qua polling định kỳ (event JOINED có thể đã bị lỡ) — tự resume.")
+                    await self._resume_after_idle()
+                    return
+        except asyncio.CancelledError:
+            return
 
     async def _resume_after_idle(self) -> None:
         self._idle = False
+        await self._cancel_idle_poll()
         if self._was_playing_before_idle:
             # Nếu thứ đang paused là nhạc nền NHƯNG admin đã chủ động tắt
             # nhạc nền (lệnh /pause -> music_muted=True) TRƯỚC hoặc TRONG
