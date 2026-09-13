@@ -11,6 +11,7 @@ import os
 import signal
 import sys
 import time
+from typing import Optional
 
 from telethon import TelegramClient
 from telethon.errors import AuthKeyDuplicatedError, FloodWaitError, RpcCallFailError
@@ -67,6 +68,102 @@ async def _event_loop_lag_watchdog() -> None:
                 f"khựng nhạc/tua nhanh → xác nhận do CPU host, không phải "
                 f"lỗi audio pipeline."
             )
+
+
+# [v0.6.12] Watchdog đo CPU TỔNG của cả container — khác watchdog trên ở
+# chỗ: watchdog trên chỉ thấy được nếu chính TIẾN TRÌNH PYTHON (event loop)
+# bị đơ; nhưng NTgCalls mã hoá Opus chạy ở THREAD NATIVE C++ riêng, tách
+# biệt khỏi event loop asyncio — event loop Python có thể vẫn chạy mượt
+# (không lag) trong khi thread đó bị CPU host giành mất. Watchdog này đọc
+# thẳng /proc/stat (tổng CPU toàn container, mọi tiến trình/thread) +
+# cgroup cpu.stat (nr_throttled — số lần CHÍNH cgroup của container này bị
+# hệ điều hành CHỦ ĐỘNG khoá CPU do vượt quota) — cả 2 đều đọc trực tiếp
+# từ file, KHÔNG cần SSH/shell vào Railway.
+CONTAINER_CPU_CHECK_INTERVAL_S = 2.0
+CONTAINER_CPU_BUSY_THRESHOLD_PCT = float(os.environ.get("CONTAINER_CPU_BUSY_THRESHOLD_PCT", "85"))
+
+
+def _read_proc_stat_cpu() -> Optional[tuple]:
+    """Đọc dòng 'cpu ...' đầu tiên của /proc/stat — tổng thời gian CPU
+    (cộng dồn từ lúc boot) của TOÀN container, đơn vị USER_HZ (thường
+    1/100 giây), theo thứ tự: user nice system idle iowait irq softirq...
+    Trả về (total, idle) hoặc None nếu không đọc được (môi trường không
+    hỗ trợ /proc/stat — an toàn bỏ qua, không crash app)."""
+    try:
+        with open("/proc/stat") as f:
+            parts = f.readline().split()
+        values = [int(x) for x in parts[1:]]
+        idle = values[3] + (values[4] if len(values) > 4 else 0)  # idle + iowait
+        return sum(values), idle
+    except Exception:
+        return None
+
+
+def _read_cgroup_nr_throttled() -> Optional[int]:
+    """Đọc số lần cgroup CPU của container này bị hệ điều hành throttle
+    (khoá CPU cứng vì vượt quota) — hỗ trợ cả cgroup v2 (/sys/fs/cgroup/
+    cpu.stat) lẫn v1 (/sys/fs/cgroup/cpu/cpu.stat). Trả về None nếu không
+    đọc được file nào (an toàn bỏ qua)."""
+    for path in ("/sys/fs/cgroup/cpu.stat", "/sys/fs/cgroup/cpu/cpu.stat"):
+        try:
+            with open(path) as f:
+                for line in f:
+                    key, _, val = line.strip().partition(" ")
+                    if key == "nr_throttled":
+                        return int(val)
+        except Exception:
+            continue
+    return None
+
+
+async def _container_cpu_watchdog() -> None:
+    """[v0.6.12] Xem docstring khối comment ngay phía trên. Mỗi
+    CONTAINER_CPU_CHECK_INTERVAL_S giây: (1) tính % CPU bận của TOÀN
+    container qua /proc/stat, log WARNING nếu vượt
+    CONTAINER_CPU_BUSY_THRESHOLD_PCT; (2) so `nr_throttled` với lần đọc
+    trước, log WARNING ngay nếu số này TĂNG (bất kể tăng bao nhiêu — mỗi
+    lần tăng là 1 lần host THẬT SỰ khoá CPU container, không cần ngưỡng).
+    """
+    prev_stat = _read_proc_stat_cpu()
+    prev_throttled = _read_cgroup_nr_throttled()
+    if prev_stat is None and prev_throttled is None:
+        log.warning(
+            "[ContainerCPU] Không đọc được /proc/stat lẫn cgroup cpu.stat — "
+            "môi trường không hỗ trợ, watchdog này tự tắt."
+        )
+        return
+
+    while True:
+        await asyncio.sleep(CONTAINER_CPU_CHECK_INTERVAL_S)
+
+        stat = _read_proc_stat_cpu()
+        if stat is not None and prev_stat is not None:
+            total, idle = stat
+            prev_total, prev_idle = prev_stat
+            dt = total - prev_total
+            if dt > 0:
+                busy_pct = 100.0 * (dt - (idle - prev_idle)) / dt
+                if busy_pct >= CONTAINER_CPU_BUSY_THRESHOLD_PCT:
+                    log.warning(
+                        f"[ContainerCPU] CPU TOÀN container đang bận "
+                        f"{busy_pct:.0f}% (ngưỡng {CONTAINER_CPU_BUSY_THRESHOLD_PCT:.0f}%) "
+                        f"— nếu trùng lúc nghe khựng nhạc/tua nhanh, khả năng cao "
+                        f"do 1 thread nào đó (VD NTgCalls mã hoá Opus) đang chiếm "
+                        f"gần hết CPU, dù event loop Python vẫn chạy bình thường."
+                    )
+            prev_stat = stat
+
+        throttled = _read_cgroup_nr_throttled()
+        if throttled is not None and prev_throttled is not None and throttled > prev_throttled:
+            log.warning(
+                f"[ContainerCPU] cgroup nr_throttled TĂNG từ {prev_throttled} lên "
+                f"{throttled} — XÁC NHẬN Railway vừa THẬT SỰ khoá CPU container "
+                f"này (không phải nghi ngờ, đây là số liệu cgroup thật). Nếu trùng "
+                f"lúc nghe khựng nhạc/tua nhanh → chắc chắn do CPU host bị giới "
+                f"hạn cứng, không phải lỗi code."
+            )
+        if throttled is not None:
+            prev_throttled = throttled
 
 
 def _custom_asyncio_exception_handler(loop, context):
@@ -175,6 +272,8 @@ async def async_main() -> None:
     # [v0.6.11] Giữ ref task này (không để bị GC giữa chừng) — được cancel
     # tự động cùng các task khác lúc shutdown qua _cleanup_pending_tasks().
     lag_watchdog_task = asyncio.create_task(_event_loop_lag_watchdog())
+    # [v0.6.12] Watchdog CPU tổng container — xem docstring _container_cpu_watchdog().
+    cpu_watchdog_task = asyncio.create_task(_container_cpu_watchdog())
 
     # Đợi instance cũ chết hẳn (Railway gửi SIGTERM rồi mới start container mới;
     # nếu connect quá sớm → 2 IP cùng session → AuthKeyDuplicated).
