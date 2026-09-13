@@ -2,6 +2,53 @@
 
 ---
 
+## [0.6.11] — 2026-09-12 — Thêm watchdog đo độ trễ event loop (chỉ để verify nghi vấn CPU host bị throttle, KHÔNG fix gì)
+
+### Bối cảnh
+Đã thử đủ mức `PYTGCALLS_RATE` (24000 / 41000 / 48000Hz) qua các bản
+0.6.5–0.6.6, hiện tượng khựng-rồi-tua-nhanh vẫn y hệt ở cả 3 mức — dấu
+hiệu mạnh cho thấy nguyên nhân không nằm ở khối lượng dữ liệu/CPU mã
+hoá audio, mà khả năng cao là **toàn bộ tiến trình bị host (Railway)
+tạm dừng cấp CPU định kỳ** (cgroup CPU quota throttling). Bro không có
+shell/SSH vào Railway để tự chạy `cat /sys/fs/cgroup/cpu.stat` như đề
+xuất ở ROADMAP v0.6.5 → cần cách verify khác ngay trong log ứng dụng.
+
+### Thay đổi
+- `main.py`: thêm task nền `_event_loop_lag_watchdog()` — mỗi giây tự đo
+  độ trễ thực tế của vòng lặp asyncio bằng `time.monotonic()` (`await
+  asyncio.sleep(1.0)` rồi so sánh thời gian trôi qua thực tế với 1.0s
+  kỳ vọng). Bản thân phép đo gần như không tốn CPU. Nếu độ lệch (lag)
+  vượt `EVENT_LOOP_LAG_THRESHOLD_MS` (mặc định 300ms, chỉnh qua env)
+  → log WARNING kèm số ms lệch.
+  - Ý nghĩa: nếu lệch lớn xuất hiện, nghĩa là **CẢ tiến trình Python**
+    (không riêng gì audio pipeline/NTgCalls) đã bị hệ điều hành/
+    container tạm dừng cấp CPU trong đúng khoảng đó — vì code đo lường
+    này cực nhẹ, không có lý do gì tự nó chậm được.
+  - KHÔNG đổi hành vi phát nhạc/đọc tin/bất kỳ logic nào khác — chỉ
+    thêm 1 task log độc lập.
+  - Task được giữ ref trong `async_main()`, tự cancel cùng các task
+    khác lúc shutdown qua `_cleanup_pending_tasks()` sẵn có (không cần
+    thêm code dọn dẹp riêng).
+
+### Verify
+- Compile sạch `main.py`.
+- Test giả lập: vòng lặp sleep bình thường → lag ~0.3–0.4ms, KHÔNG
+  warning. Giả lập block CPU thật bằng `time.sleep(0.5)` đồng bộ (chặn
+  hẳn event loop, giống hệt kiểu "đơ" mà cgroup throttling gây ra) →
+  watchdog phát hiện đúng lag ~400ms, ĐÚNG log WARNING. Xác nhận cơ chế
+  đo hoạt động chính xác cho đúng loại sự cố cần tìm.
+- Diff chỉ thêm code mới trong `main.py`, không sửa file nào khác.
+- 🔴 CHƯA có log Railway thật sau khi deploy — cần bro nghe nhạc/tin
+  đến lúc thấy khựng-tua-nhanh, RỒI xem đúng lúc đó log có xuất hiện
+  `[EventLoopLag] Event loop bị đơ ...ms` không:
+  - **Có, trùng thời điểm** → xác nhận gần như chắc chắn do CPU host bị
+    giới hạn/throttle, không phải lỗi trong code audio — lúc đó việc
+    tiếp tục chỉnh rate/tối ưu audio pipeline sẽ không giải quyết được,
+    cần đổi hướng (nâng plan hoặc đổi host).
+  - **Không thấy log này dù đang khựng** → nghĩa là event loop KHÔNG bị
+    đơ, sự cố nằm ở tầng khác (native NTgCalls xử lý riêng, hoặc mạng),
+    cần điều tra tiếp hướng khác, KHÔNG phải giới hạn CPU host.
+
 ## [0.6.10] — 2026-09-12 — Fix "Bật lại Phát trực tiếp" không hoạt động sau khi lỡ tay tắt call + tự động phát hiện/rejoin
 
 ### Yêu cầu

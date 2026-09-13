@@ -1,18 +1,23 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-12
-**Current version:** v0.6.10 — Fix nút "Bật lại Phát trực tiếp" không
-hoạt động khi bro lỡ tay tắt call từ userbot + thêm cơ chế TỰ ĐỘNG phát
-hiện/rejoin (không cần bấm nút):
-- **Nguyên nhân đã verify bằng test tái hiện**: `cmd_reconnect()` chỉ tin
-  vào cờ nội bộ `now_playing`/`is_playing_music` — cờ này KHÔNG có cơ hội
-  tự dọn khi call bị đóng đột ngột ngoài code (Telegram không báo), nên
-  treo sai mãi "tưởng vẫn đang phát", bấm nút cũng vô dụng.
-- **Đã fix**: `VoiceManager.is_in_call()` mới — kiểm tra THẬT qua
-  `PyTgCalls.group_calls` thay vì tin cờ nội bộ. `cmd_reconnect()` giờ
-  check thật trước, call chết thì rejoin bất kể cờ nói gì.
-- **Đã thêm tự động**: đăng ký event `chat_update(LEFT_CALL)` của
-  pytgcalls (KICKED/CLOSED_VOICE_CHAT/DISCARDED_CALL...) → tự dọn state +
+**Current version:** v0.6.11 — Thêm watchdog đo độ trễ event loop, CHỈ
+để verify (không fix gì) nghi vấn CPU host Railway bị giới hạn/throttle
+đúng lúc khựng-tua-nhanh. Bối cảnh: đã thử đủ 3 mức `PYTGCALLS_RATE`
+(24000/41000/48000Hz qua các bản 0.6.5-0.6.6) mà hiện tượng khựng vẫn y
+hệt nhau — dấu hiệu mạnh nguyên nhân không phải khối lượng dữ liệu audio
+mà là cả tiến trình bị host tạm dừng CPU định kỳ. Bro không có shell
+Railway để tự chạy lệnh cgroup như đề xuất trước → thêm task
+`_event_loop_lag_watchdog()` trong `main.py`: mỗi giây tự đo lag thực
+tế bằng `time.monotonic()`, lệch quá 300ms (chỉnh qua env
+`EVENT_LOOP_LAG_THRESHOLD_MS`) thì log WARNING. Nếu warning này trùng
+đúng lúc nghe khựng → xác nhận chắc chắn do CPU host, không phải lỗi
+code audio. Đã verify bằng test giả lập block CPU thật (`time.sleep()`
+đồng bộ) — watchdog phát hiện đúng lag. KHÔNG đổi hành vi phát
+nhạc/đọc tin gì. Xem CHANGELOG [0.6.11]. 🔴 CHƯA có log Railway thật —
+cần bro đối chiếu log warning này với đúng thời điểm nghe khựng.
+
+**Trước đó (v0.6.10):**
   tự rejoin ngay, có báo qua DM riêng. Có cơ chế `_expected_leave`
   (cửa sổ 5s) để KHÔNG nhầm với việc chính `/stop`/`/skip` tự rời call
   (nếu không lọc sẽ biến 2 lệnh đó thành vòng lặp tự rejoin — đã test kỹ

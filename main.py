@@ -10,6 +10,7 @@ import asyncio
 import os
 import signal
 import sys
+import time
 
 from telethon import TelegramClient
 from telethon.errors import AuthKeyDuplicatedError, FloodWaitError, RpcCallFailError
@@ -29,6 +30,43 @@ log = get_logger("main")
 # (container cũ chưa chết hết, container mới đã connect cùng session).
 # Set STARTUP_DELAY_SECONDS=0 để tắt.
 STARTUP_DELAY_SECONDS = float(os.environ.get("STARTUP_DELAY_SECONDS", "8"))
+
+# [v0.6.11] Watchdog đo độ trễ event loop — CHỈ để LOG bằng chứng, không
+# đụng gì tới audio/voice. Xem docstring _event_loop_lag_watchdog() bên dưới.
+EVENT_LOOP_LAG_CHECK_INTERVAL_S = 1.0
+EVENT_LOOP_LAG_THRESHOLD_MS = float(os.environ.get("EVENT_LOOP_LAG_THRESHOLD_MS", "300"))
+
+
+async def _event_loop_lag_watchdog() -> None:
+    """[v0.6.11] Watchdog cực nhẹ đo độ trễ vòng lặp asyncio — dùng để VERIFY
+    (không phải fix) nghi vấn CPU host (Railway) bị giới hạn/throttle cứng
+    đúng lúc xảy ra khựng-tua-nhanh (xem ROADMAP_MASTER.md, mục cgroup
+    throttling từ v0.6.5 — chưa xác nhận được vì không có shell Railway).
+
+    Cách hoạt động: lặp vô hạn, mỗi lần ngủ đúng
+    EVENT_LOOP_LAG_CHECK_INTERVAL_S giây rồi đo THỜI GIAN THỰC đã trôi qua
+    bằng time.monotonic(). Bản thân việc đo gần như không tốn CPU (chỉ
+    sleep + trừ 2 số) — nên nếu độ lệch (lag) vượt ngưỡng
+    EVENT_LOOP_LAG_THRESHOLD_MS, nghĩa là TOÀN BỘ tiến trình Python (cả
+    event loop) đã bị hệ điều hành/container tạm dừng cấp CPU trong đúng
+    khoảng lệch đó — không phải do audio pipeline hay logic đọc tin nặng.
+    Nếu warning này xuất hiện ĐÚNG lúc bro nghe thấy khựng nhạc/tua nhanh
+    → xác nhận gần như chắc chắn nguyên nhân là CPU host bị giới hạn/
+    throttle, không phải lỗi trong code xử lý âm thanh.
+    """
+    while True:
+        start = time.monotonic()
+        await asyncio.sleep(EVENT_LOOP_LAG_CHECK_INTERVAL_S)
+        actual = time.monotonic() - start
+        lag_ms = (actual - EVENT_LOOP_LAG_CHECK_INTERVAL_S) * 1000
+        if lag_ms > EVENT_LOOP_LAG_THRESHOLD_MS:
+            log.warning(
+                f"[EventLoopLag] Event loop bị đơ {lag_ms:.0f}ms (ngưỡng "
+                f"{EVENT_LOOP_LAG_THRESHOLD_MS:.0f}ms) — nghi ngờ CPU host bị "
+                f"giới hạn/throttle đúng lúc này. Nếu trùng thời điểm nghe "
+                f"khựng nhạc/tua nhanh → xác nhận do CPU host, không phải "
+                f"lỗi audio pipeline."
+            )
 
 
 def _custom_asyncio_exception_handler(loop, context):
@@ -133,6 +171,10 @@ async def async_main() -> None:
 
     loop = asyncio.get_running_loop()
     loop.set_exception_handler(_custom_asyncio_exception_handler)
+
+    # [v0.6.11] Giữ ref task này (không để bị GC giữa chừng) — được cancel
+    # tự động cùng các task khác lúc shutdown qua _cleanup_pending_tasks().
+    lag_watchdog_task = asyncio.create_task(_event_loop_lag_watchdog())
 
     # Đợi instance cũ chết hẳn (Railway gửi SIGTERM rồi mới start container mới;
     # nếu connect quá sớm → 2 IP cùng session → AuthKeyDuplicated).

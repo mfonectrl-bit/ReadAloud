@@ -1,5 +1,20 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-12 (v0.6.11 — watchdog verify CPU host throttle)
+
+- [ ] 🔴 QUAN TRỌNG NHẤT: Deploy v0.6.11, nghe tới lúc gặp khựng-tua-nhanh
+      như mọi khi, RỒI xem log app đúng khung giờ đó có dòng
+      `[EventLoopLag] Event loop bị đơ ...ms` không:
+      - Có, trùng thời điểm → xác nhận chắc chắn do CPU host Railway bị
+        giới hạn/throttle, KHÔNG phải lỗi code. Dừng hướng tối ưu audio
+        pipeline, chuyển sang cân nhắc đổi host/nâng plan (xem thêm câu
+        hỏi Render bro đang cân nhắc — cần so sánh thật trước khi
+        chuyển, không đoán).
+      - Không thấy, dù đang khựng → event loop KHÔNG bị đơ, vậy sự cố
+        nằm ở tầng khác (NTgCalls xử lý riêng/mạng) — quay lại điều tra
+        hướng khác, KHÔNG phải giới hạn CPU host.
+      - Gửi log kèm khung giờ nghe khựng cho tao đối chiếu chính xác.
+
 ## Rà soát 2026-09-12 (v0.6.10 — fix auto-reconnect + tự phát hiện call bị đóng)
 
 - [ ] 🔴 Deploy v0.6.10, thử lỡ tay tắt "Phát trực tiếp" bằng chính
