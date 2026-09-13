@@ -1,5 +1,18 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-13 (v0.6.14 — fix "đứng luôn" sau GeneratorExit)
+
+- [ ] 🔴 QUAN TRỌNG NHẤT: Deploy v0.6.14, theo dõi qua vài ngày — lần
+      tới log xuất hiện lại `GeneratorExit`/`Connection._recv_loop`, xác
+      nhận app có TỰ HỒI PHỤC (đọc tin/phát nhạc tiếp bình thường sau vài
+      giây tới vài phút) thay vì đứng im như trước. Đây là fix quan
+      trọng nhất đợt này, không tái hiện được trong sandbox (phụ thuộc
+      network thật) nên hoàn toàn dựa vào theo dõi thực tế của bro.
+- [ ] 🔴 Nếu SAU KHI deploy v0.6.14 mà vẫn gặp "đứng luôn" y hệt (không
+      tự hồi phục) — gửi lại log đầy đủ ngay thời điểm đó, khả năng
+      nguyên nhân nằm sâu hơn ở tầng khác (không chỉ do
+      connection_retries), cần điều tra tiếp.
+
 ## Rà soát 2026-09-13 (v0.6.13 — fix tự resume treo im)
 
 - [ ] 🔴 QUAN TRỌNG NHẤT: Deploy v0.6.13, để vắng người tự pause (>15s),

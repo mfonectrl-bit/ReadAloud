@@ -2,6 +2,48 @@
 
 ---
 
+## [0.6.14] — 2026-09-13 — Fix "toàn bộ đứng luôn" sau lỗi GeneratorExit/Connection._recv_loop
+
+### Yêu cầu
+Bro báo: mỗi lần gặp lỗi
+```
+Exception ignored in: <coroutine object Connection._recv_loop ...>
+RuntimeError: coroutine ignored GeneratorExit
+```
+là toàn bộ app đứng im, không phát gì thêm nữa (không tự hồi phục).
+
+### Nguyên nhân (verify bằng đọc source Telethon 1.43.2 cài thật, không đoán)
+`TelegramClient` khởi tạo ở `main.py` KHÔNG truyền `connection_retries` →
+dùng mặc định thư viện Telethon: **`connection_retries=5`**. Lỗi
+`GeneratorExit`/`Connection._recv_loop` là dấu hiệu 1 lần rớt kết nối
+mạng (network hiccup). Docstring chính thức của Telethon xác nhận: quá
+5 lần tự reconnect KHÔNG thành công → Telethon **âm thầm dừng hẳn việc
+tự kết nối lại** — process không crash, không tự restart, nhưng mọi thao
+tác cần mạng (đọc tin, phát nhạc, mọi lệnh) treo vĩnh viễn. Khớp chính
+xác với "toàn bộ đứng luôn không phát gì thêm" bro mô tả.
+
+### Đã sửa (đã xác nhận số lần retry + khoảng cách với bro trước khi làm)
+`main.py`: cả 2 `TelegramClient` (userbot `client` và `bot_client` điều
+khiển) thêm `connection_retries=None` (vô hạn — theo đúng docstring
+chính thức của Telethon, khuyến nghị cho bot chạy 24/7) và
+`retry_delay=4` (giãn từ mặc định 1s lên 4s, đỡ dồn dập request lúc mạng
+chập chờn kéo dài). Không đụng `tools/generate_session.py` (script chạy
+tay 1 lần, không cần khả năng phục hồi dài hạn).
+
+### Đã verify
+- Test trực tiếp trên `TelegramClient` thật (Telethon 1.43.2, không cần
+  connect mạng): xác nhận `client._connection_retries is None` và
+  `client._retry_delay == 4` đúng như truyền vào; đối chứng không truyền
+  gì thì vẫn ra mặc định gốc 5 lần — đúng như phân tích, không đoán mò.
+- 🔴 CHƯA có log Railway thật xác nhận hết hẳn "đứng luôn" — bản chất lỗi
+  này phụ thuộc network thật (không tái hiện được trong sandbox), cần
+  bro theo dõi qua thời gian: lần tới gặp lại dòng
+  `GeneratorExit`/`Connection._recv_loop`, xác nhận app có tự hồi phục
+  (tự đọc/phát tiếp bình thường sau vài giây/phút) thay vì đứng im like
+  trước.
+
+---
+
 ## [0.6.13] — 2026-09-13 — Fix tự resume treo im sau lần vắng người thứ 2 trở đi
 
 ### Yêu cầu

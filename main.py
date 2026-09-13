@@ -285,15 +285,25 @@ async def async_main() -> None:
         )
         await asyncio.sleep(STARTUP_DELAY_SECONDS)
 
+    # [v0.6.14] connection_retries=None (vô hạn) + retry_delay=4s — mặc
+    # định Telethon chỉ retry 5 lần rồi ÂM THẦM BỎ CUỘC nếu vẫn không kết
+    # nối lại được (process không crash, không tự restart, nhưng mọi thao
+    # tác cần mạng treo vĩnh viễn) — khớp đúng lỗi bro báo: 1 lần rớt mạng
+    # kiểu "GeneratorExit ở Connection._recv_loop" là "toàn bộ đứng luôn
+    # không phát gì thêm". Xác nhận với bro — xem CHANGELOG [0.6.14].
     client = TelegramClient(
         StringSession(config.TELEGRAM_SESSION),
         config.TELEGRAM_API_ID,
         config.TELEGRAM_API_HASH,
+        connection_retries=None,
+        retry_delay=4,
     )
     bot_client = TelegramClient(
         StringSession(config.BOT_SESSION or ""),
         config.TELEGRAM_API_ID,
         config.TELEGRAM_API_HASH,
+        connection_retries=None,
+        retry_delay=4,
     )
 
     stop_event = asyncio.Event()
