@@ -90,6 +90,12 @@ class NewsEngine:
         self._idle = False                      # True = đang pause do vắng người
         self._idle_debounce_task: Optional["asyncio.Task"] = None
         self._was_playing_before_idle = False   # có gì đang phát lúc bắt đầu idle không
+        # [Fix vắng-người-vẫn-phát-nhạc] True nếu on_stream_end() bị bỏ qua
+        # do đang idle (bài/nhạc đã hết thật lúc vắng người) — khi có người
+        # vào lại, không còn gì để voice.resume() cả, phải chủ động chuyển
+        # bài kế thay vì chỉ resume(). Xem _on_stream_end_locked() và
+        # _resume_after_idle().
+        self._pending_advance_on_resume = False
         # [v0.6.13] Backup polling (xem _idle_poll_loop()) — event JOINED
         # từ pytgcalls đã ghi nhận KHÔNG bắn lại lần 2 trở đi khi call đang
         # ở trạng thái pause() native (log thật bro gửi: lần 1 tự resume
@@ -448,6 +454,19 @@ class NewsEngine:
         if self._advancing:
             return
 
+        # [Fix vắng-người-vẫn-phát-nhạc] Trước đây chỉ check
+        # state.get_playback() (flag admin /play /stop) — không check
+        # self._idle (flag tự-pause khi vắng người), nên bài/nhạc hết lúc
+        # vắng người vẫn bị chuyển bài kế + play_file/play_pcm (tạo stream
+        # mới, đè lên pause() đã gọi ở _enter_idle()). Giữ nguyên toàn bộ
+        # state hiện tại (không đọc/không phát gì thêm), để _resume_after_idle()
+        # tự chuyển bài kế khi có người vào lại.
+        if self._idle:
+            self._pending_advance_on_resume = True
+            log.info(f"[{self.channel_id}] on_stream_end bỏ qua vì đang idle "
+                     f"(vắng người) — sẽ chuyển bài kế khi có người vào lại.")
+            return
+
         if self._chunk_queue:
             next_text = self._chunk_queue.pop(0)
             task = self._prefetch_task
@@ -596,6 +615,7 @@ class NewsEngine:
         await self._cancel_idle_poll()
         self._idle = False
         self._was_playing_before_idle = False
+        self._pending_advance_on_resume = False
         return "⏹ Đã dừng đọc tin và rời voice chat."
 
     async def cmd_set_mode(self, mode: str) -> str:
@@ -643,6 +663,7 @@ class NewsEngine:
         await self._cancel_idle_poll()
         self._idle = False
         self._was_playing_before_idle = False
+        self._pending_advance_on_resume = False
 
         if await self._play_background_music():
             return "đang phát nhạc nền chờ tin mới."
@@ -769,6 +790,8 @@ class NewsEngine:
     async def _resume_after_idle(self) -> None:
         self._idle = False
         await self._cancel_idle_poll()
+        pending_advance = self._pending_advance_on_resume
+        self._pending_advance_on_resume = False
         if self._was_playing_before_idle:
             # Nếu thứ đang paused là nhạc nền NHƯNG admin đã chủ động tắt
             # nhạc nền (lệnh /pause -> music_muted=True) TRƯỚC hoặc TRONG
@@ -778,6 +801,15 @@ class NewsEngine:
             if skip:
                 log.info(f"[{self.channel_id}] Có người vào lại nhưng nhạc nền "
                          f"đang bị admin tắt (music_muted) — không tự resume.")
+            elif pending_advance:
+                # [Fix vắng-người-vẫn-phát-nhạc] Bài/nhạc trước đã hết THẬT
+                # trong lúc idle (on_stream_end bị bỏ qua ở
+                # _on_stream_end_locked()) — không còn gì để voice.resume(),
+                # phải chủ động chuyển bài kế như on_stream_end bình thường
+                # lẽ ra đã làm.
+                log.info(f"[{self.channel_id}] Có người vào nghe lại — bài trước "
+                         f"đã hết lúc vắng người, chuyển bài kế.")
+                await self._on_stream_end_locked()
             else:
                 try:
                     await self.voice.resume(self.channel_id)
