@@ -246,24 +246,25 @@ async def _post_to_channel(self, mp3_bytes: bytes, duration_s: int,
                                 caption: str, list_message: str) -> None:
         from telethon.tl.types import DocumentAttributeAudio
 
-        # Lấy ảnh quảng cáo tiếp theo từ pool (nếu có)
-        ad_image_path = None
+        # Lấy media quảng cáo tiếp theo từ pool (ảnh hoặc video, nếu có)
+        ad_media_path = None
         if self.music:
-            ad_image_path = await self.music.pick_next_ad_image()
+            ad_media_path = await self.music.pick_next_ad_media()
 
         buf = io.BytesIO(mp3_bytes)
         buf.name = f"digest_{self.channel_id}_{int(time.time())}.mp3"
         
-        # Nếu có ảnh quảng cáo, gửi ảnh kèm caption trước hoặc gửi đính kèm
-        if ad_image_path:
+        # Nếu có media quảng cáo, gửi trước — send_file tự nhận diện
+        # ảnh/video theo phần mở rộng file, không cần code riêng 2 nhánh.
+        if ad_media_path:
             try:
                 await self.client.send_file(
                     self.channel_id,
-                    ad_image_path,
+                    ad_media_path,
                     caption="📢 Quảng cáo"
                 )
             except Exception as e:
-                log.warning(f"[{self.channel_id}] Không đăng được ảnh quảng cáo: {e}")
+                log.warning(f"[{self.channel_id}] Không đăng được media quảng cáo: {e}")
 
         sent = await self.client.send_file(
             self.channel_id,

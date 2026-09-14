@@ -16,11 +16,18 @@ kiểu nội dung trong đó:
 Đã BỎ HẲN biến env BGMUSIC_URLS (link cấu hình cứng, đổi/thêm phải
 redeploy) — quản lý nhạc chỉ còn đúng 1 nơi: kênh Telegram này.
 
-[v0.7.2] CÙNG kênh Telegram này còn dùng để lưu ẢNH QUẢNG CÁO (.jpg) —
+[v0.7.2] CÙNG kênh Telegram này còn dùng để lưu ẢNH/VIDEO QUẢNG CÁO —
 quét + theo dõi RIÊNG (pool + round-robin độc lập với nhạc, KHÔNG trộn
-chung), dùng cho tính năng đăng 1 hình quảng cáo trước mỗi bản audio
-tổng hợp (xem core/news_digest.py::NewsDigestBuffer). Tái dùng đúng
-client + live-listener của kênh này, không dựng thêm bộ quét riêng.
+chung), dùng cho tính năng đăng 1 media quảng cáo (ảnh HOẶC video) trước
+mỗi bản audio tổng hợp (xem core/news_digest.py::NewsDigestBuffer). Tái
+dùng đúng client + live-listener của kênh này, không dựng thêm bộ quét
+riêng.
+
+[v0.7.3] Ảnh (.jpg) và video (.mp4) quảng cáo dùng CHUNG 1 pool
+round-robin duy nhất (`_tg_ad_media`, mỗi phần tử là (message_id, type)),
+xen kẽ đúng theo THỨ TỰ ĐĂNG lên kênh nguồn (bro tự sắp xếp thứ tự ảnh/
+video ở kênh nguồn theo ý muốn, bot chỉ phát tuần tự đúng thứ tự đó —
+KHÔNG random).
 
 Quét toàn bộ (tối đa 500 tin gần nhất) đúng 1 lần lúc khởi động
 (load_telegram_source(), gọi từ main.py) để có baseline, SAU ĐÓ tự lắng
@@ -83,6 +90,18 @@ def _is_jpg_image(msg) -> bool:
     return False
 
 
+def _is_video_ad(msg) -> bool:
+    """[v0.7.3] Nhận diện video quảng cáo — msg.video (Telegram gửi kiểu
+    "Video") hoặc msg.document mime_type video/mp4 (gửi kiểu "File").
+    Chỉ nhận mp4 theo đúng yêu cầu, tương tự cách _is_jpg_image() chỉ
+    nhận .jpg/.jpeg — tránh lẫn video định dạng khác chưa test."""
+    if msg.video:
+        return True
+    if msg.document and msg.document.mime_type == "video/mp4":
+        return True
+    return False
+
+
 class BackgroundMusicLibrary:
     @staticmethod
     def clear_cache() -> None:
@@ -140,9 +159,11 @@ class BackgroundMusicLibrary:
         self._seq_index = 0                        # index tuần tự (round-robin) — nhạc
         self._live_listener_registered = False
 
-        # [v0.7.2] Pool ẢNH QUẢNG CÁO — HOÀN TOÀN riêng, round-robin độc
-        # lập với nhạc (KHÔNG dùng chung self._seq_index).
-        self._tg_image_ids: List[int] = []
+        # [v0.7.3] Pool MEDIA QUẢNG CÁO (ảnh + video GỘP CHUNG 1 pool,
+        # xen kẽ theo thứ tự đăng) — HOÀN TOÀN riêng, round-robin độc
+        # lập với nhạc (KHÔNG dùng chung self._seq_index). Mỗi phần tử:
+        # (message_id, "image" | "video").
+        self._tg_ad_media: List[tuple] = []
         self._ad_seq_index = 0
 
     async def load_telegram_source(self) -> None:
@@ -162,7 +183,7 @@ class BackgroundMusicLibrary:
         ids = []
         urls: List[str] = []
         seen_urls = set()
-        image_ids = []
+        ad_media = []
         try:
             async for msg in self._client.iter_messages(entity, limit=_TELEGRAM_SCAN_LIMIT):
                 if msg.voice:
@@ -174,7 +195,9 @@ class BackgroundMusicLibrary:
                 if is_audio:
                     ids.append(msg.id)
                 elif _is_jpg_image(msg):
-                    image_ids.append(msg.id)
+                    ad_media.append((msg.id, "image"))
+                elif _is_video_ad(msg):
+                    ad_media.append((msg.id, "video"))
                 for url in _extract_urls(msg.message):
                     if url not in seen_urls:
                         seen_urls.add(url)
@@ -185,14 +208,17 @@ class BackgroundMusicLibrary:
         self._tg_message_ids = ids
         self._tg_urls = urls
         self._seq_index = 0
-        # [v0.7.2] Ảnh quét theo thứ tự CŨ -> MỚI (Telethon iter_messages
-        # mặc định mới nhất trước) để phát tuần tự đúng thứ tự đăng lên,
-        # giống cảm giác "xem lần lượt từ đầu" — đảo lại danh sách.
-        self._tg_image_ids = list(reversed(image_ids))
+        # [v0.7.2/v0.7.3] Media quảng cáo (ảnh + video xen kẽ CHUNG 1
+        # pool) quét theo thứ tự CŨ -> MỚI (Telethon iter_messages mặc
+        # định mới nhất trước) để phát tuần tự đúng thứ tự đăng lên kênh
+        # nguồn — đảo lại danh sách.
+        self._tg_ad_media = list(reversed(ad_media))
         self._ad_seq_index = 0
+        n_images = sum(1 for _, t in ad_media if t == "image")
+        n_videos = sum(1 for _, t in ad_media if t == "video")
         log.info(f"[BackgroundMusic] Quét kênh nhạc '{config.BGMUSIC_TELEGRAM_CHANNEL}': "
-                 f"{len(ids)} file audio + {len(urls)} link nhạc + {len(image_ids)} ảnh quảng cáo "
-                 f"(tổng {self._pool_size()} bài nhạc).")
+                 f"{len(ids)} file audio + {len(urls)} link nhạc + {n_images} ảnh quảng cáo "
+                 f"+ {n_videos} video quảng cáo (tổng {self._pool_size()} bài nhạc).")
         self._register_live_listener()
 
     def _register_live_listener(self) -> None:
@@ -214,22 +240,26 @@ class BackgroundMusicLibrary:
                 and msg.document.mime_type.startswith("audio/")
             )
             added_audio = 0
-            added_image = 0
+            added_ad_media = 0
+            existing_ad_ids = {mid for mid, _ in self._tg_ad_media}
             if is_audio and msg.id not in self._tg_message_ids:
                 self._tg_message_ids.append(msg.id)
                 added_audio = 1
-            elif _is_jpg_image(msg) and msg.id not in self._tg_image_ids:
-                self._tg_image_ids.append(msg.id)   # tin mới -> nối vào CUỐI, đúng thứ tự đăng
-                added_image = 1
+            elif _is_jpg_image(msg) and msg.id not in existing_ad_ids:
+                self._tg_ad_media.append((msg.id, "image"))   # tin mới -> nối vào CUỐI, đúng thứ tự đăng
+                added_ad_media = 1
+            elif _is_video_ad(msg) and msg.id not in existing_ad_ids:
+                self._tg_ad_media.append((msg.id, "video"))   # tin mới -> nối vào CUỐI, đúng thứ tự đăng
+                added_ad_media = 1
             added_urls = 0
             for url in _extract_urls(msg.message):
                 if url not in self._tg_urls:
                     self._tg_urls.append(url)
                     added_urls += 1
-            if added_audio or added_urls or added_image:
+            if added_audio or added_urls or added_ad_media:
                 log.info(f"[BackgroundMusic] Tin mới trong kênh nhạc: "
-                         f"+{added_audio} file audio, +{added_urls} link, +{added_image} ảnh quảng cáo "
-                         f"(tổng pool nhạc: {self._pool_size()} bài, ảnh: {len(self._tg_image_ids)}).")
+                         f"+{added_audio} file audio, +{added_urls} link, +{added_ad_media} media quảng cáo "
+                         f"(tổng pool nhạc: {self._pool_size()} bài, media quảng cáo: {len(self._tg_ad_media)}).")
 
     async def _download_telegram_message(self, message_id: int) -> Optional[str]:
         """Tải + convert trực tiếp khi được gọi."""
@@ -331,17 +361,19 @@ class BackgroundMusicLibrary:
                     return path
         return None
 
-    async def _download_telegram_image(self, message_id: int) -> Optional[str]:
-        """[v0.7.2] Tải THÔ ảnh quảng cáo — KHÔNG convert (khác hẳn nhạc,
-        ảnh không cần qua ffmpeg), cache trực tiếp file .jpg gốc."""
-        cache_path = os.path.join(_CACHE_DIR, f"ad_{message_id}.jpg")
+    async def _download_telegram_ad_media(self, message_id: int, media_type: str) -> Optional[str]:
+        """[v0.7.2/v0.7.3] Tải THÔ ảnh/video quảng cáo — KHÔNG convert
+        (khác hẳn nhạc, ảnh/video không cần qua ffmpeg), cache trực tiếp
+        file gốc. media_type: "image" -> .jpg, "video" -> .mp4."""
+        ext = ".jpg" if media_type == "image" else ".mp4"
+        cache_path = os.path.join(_CACHE_DIR, f"ad_{message_id}{ext}")
         if os.path.exists(cache_path):
             os.utime(cache_path, None)
             return cache_path
         try:
             msg = await self._client.get_messages(self._tg_channel_entity, ids=message_id)
             if not msg:
-                log.warning(f"[BackgroundMusic] Tin nhắn ảnh quảng cáo id={message_id} không còn tồn tại.")
+                log.warning(f"[BackgroundMusic] Tin nhắn media quảng cáo id={message_id} không còn tồn tại.")
                 return None
             os.makedirs(_CACHE_DIR, exist_ok=True)
             path = await download_media_fast(self._client, msg, cache_path)
@@ -350,22 +382,25 @@ class BackgroundMusicLibrary:
             self._check_and_cleanup_cache()
             return path
         except Exception as e:
-            log.warning(f"[BackgroundMusic] Không tải được ảnh quảng cáo id={message_id}: {e}")
+            log.warning(f"[BackgroundMusic] Không tải được media quảng cáo id={message_id} "
+                        f"({media_type}): {e}")
             return None
 
-    async def pick_next_ad_image(self) -> Optional[str]:
-        """[v0.7.2] Lấy ảnh quảng cáo TIẾP THEO theo round-robin (tuần tự,
-        KHÔNG random) — dùng cho NewsDigestBuffer, đăng trước mỗi bản
-        audio tổng hợp. Trả về None nếu kênh nhạc chưa có ảnh nào (bỏ qua
-        đăng ảnh, không chặn việc đăng audio) — không coi là lỗi."""
-        pool_size = len(self._tg_image_ids)
+    async def pick_next_ad_media(self) -> Optional[str]:
+        """[v0.7.3] Lấy media quảng cáo (ẢNH hoặc VIDEO) TIẾP THEO theo
+        round-robin (tuần tự, KHÔNG random, xen kẽ đúng thứ tự đăng lên
+        kênh nguồn — tự sắp xếp thứ tự ở kênh nguồn theo ý muốn) — dùng
+        cho NewsDigestBuffer, đăng trước mỗi bản audio tổng hợp. Trả về
+        None nếu kênh nhạc chưa có ảnh/video nào (bỏ qua đăng, không chặn
+        việc đăng audio) — không coi là lỗi."""
+        pool_size = len(self._tg_ad_media)
         if pool_size == 0:
             return None
         for _ in range(pool_size):
             idx = self._ad_seq_index % pool_size
             self._ad_seq_index = (self._ad_seq_index + 1) % pool_size
-            message_id = self._tg_image_ids[idx]
-            path = await self._download_telegram_image(message_id)
+            message_id, media_type = self._tg_ad_media[idx]
+            path = await self._download_telegram_ad_media(message_id, media_type)
             if path and os.path.exists(path):
                 return path
         return None
