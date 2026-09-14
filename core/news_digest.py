@@ -110,7 +110,7 @@ class NewsDigestBuffer:
         # Chạy nền — KHÔNG chặn handle_new_message()/luồng đọc live đang chạy.
         self._flush_task = asyncio.create_task(self._build_and_post(batch))
 
-    async def _synth_digest_chunk(self, text: str, voice: str, accent: str) -> bytes:
+async def _synth_digest_chunk(self, text: str, voice: str, accent: str) -> bytes:
         """Tương tự NewsEngine._synth_and_convert() (REST TTS, fallback
         Live API nếu REST fail/timeout) — cố tình KHÔNG dùng chung hàm với
         NewsEngine để tránh đụng vào code luồng đọc live đang chạy ổn
@@ -122,6 +122,11 @@ class NewsDigestBuffer:
             )
         except (TTSError, asyncio.TimeoutError) as e:
             log.warning(f"[{self.channel_id}] [digest] REST TTS fail/timeout, fallback Live: {e}")
+            
+            # [Fix] Yield cho event loop 0.1s để WebSocket/Connection cũ của REST 
+            # kịp thu hồi hoàn toàn, tránh rơi vào RuntimeError dọn dẹp dở dang
+            await asyncio.sleep(0.1)
+            
             try:
                 raw_pcm = await asyncio.wait_for(
                     self.tts.synthesize_chunk_live(text, voice=voice, accent=accent),
