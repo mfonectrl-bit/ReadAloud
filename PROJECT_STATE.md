@@ -1,7 +1,22 @@
 # PROJECT STATE — News Voice Bot
 
-**Last updated:** 2026-09-14
-**Current version:** v0.7.1 — Bro test thật v0.7.0 THÀNH CÔNG (19/20 tin
+**Last updated:** 2026-09-15
+**Current version:** v0.7.2 — Fix crash: bản sửa [0.7.1] bị lỗi thụt lề
+(indentation) khiến `_build_caption()`, `_build_list_message()`,
+`_post_to_channel()` không còn là method của class `NewsDigestBuffer`
+(2 hàm đầu lồng chết bên trong `_synth_digest_chunk`, hàm cuối rơi ra
+ngoài class) → mọi lần đăng bản audio tổng hợp đều crash với
+`AttributeError: 'NewsDigestBuffer' object has no attribute
+'_build_caption'` (log thật từ bro, Railway 2026-09-14 18:00:14). Đã
+sửa đúng thụt lề, verify bằng AST parse (đủ 8/8 method) + so sánh nội
+dung từng dòng giống 100% bản trước fix (chỉ đổi indentation, không đổi
+logic). Chỉ sửa 1 file `core/news_digest.py`. 🔴 Cần bro deploy, đợi lô
+20 tin tiếp theo xác nhận bản digest đăng thành công không crash. Xem
+CHANGELOG [0.7.2].
+
+---
+
+**Trước đó (v0.7.1):** — Bro test thật v0.7.0 THÀNH CÔNG (19/20 tin
 lên đúng kênh, 1 tin lỗi TTS bị bỏ qua đúng thiết kế). Góp ý 1 điểm:
 câu giới thiệu "giọng phát thanh viên" bị đọc lặp lại ở ĐẦU MỖI tin (20
 lần/bản) nghe rườm — đã sửa: giờ chỉ đọc đúng 1 lần ở đầu tin đầu tiên +

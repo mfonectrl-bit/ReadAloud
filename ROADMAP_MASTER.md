@@ -1,5 +1,15 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-15 (v0.7.2 — fix crash `_build_caption` do lỗi indentation)
+
+- [ ] 🔴 Deploy v0.7.2, đợi lô 20 tin tiếp theo — xác nhận bản audio
+      tổng hợp đăng thành công lên kênh, không còn crash
+      `AttributeError: 'NewsDigestBuffer' object has no attribute
+      '_build_caption'`.
+- [ ] Sau khi confirm hết crash, quay lại theo dõi mục còn treo ở
+      [0.7.1] bên dưới (câu giới thiệu chỉ đọc đầu+cuối, tỉ lệ lỗi TTS
+      từng lô).
+
 ## Rà soát 2026-09-14 (v0.7.1 — sửa câu giới thiệu chỉ đầu+cuối)
 
 - [x] ~~Userbot có quyền "Post messages"~~ — đã xác nhận OK, v0.7.0 đăng

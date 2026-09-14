@@ -144,21 +144,21 @@ class NewsDigestBuffer:
         # áp 1 lần cho cả khối dài).
         return await pcm_to_pytgcalls(raw_pcm, speed=1.0)
 
-        @staticmethod
-        def _build_caption(count: int, start_ts: float, end_ts: float) -> str:
-            start_s = datetime.fromtimestamp(start_ts).strftime("%H:%M")
-            end_s = datetime.fromtimestamp(end_ts).strftime("%H:%M")
-            return f"🎧 Bản tin audio tổng hợp {count} tin — {start_s} - {end_s}"
+    @staticmethod
+    def _build_caption(count: int, start_ts: float, end_ts: float) -> str:
+        start_s = datetime.fromtimestamp(start_ts).strftime("%H:%M")
+        end_s = datetime.fromtimestamp(end_ts).strftime("%H:%M")
+        return f"🎧 Bản tin audio tổng hợp {count} tin — {start_s} - {end_s}"
 
-        @staticmethod
-        def _build_list_message(batch: List[dict], start_ts: float, end_ts: float) -> str:
-            start_s = datetime.fromtimestamp(start_ts).strftime("%H:%M")
-            end_s = datetime.fromtimestamp(end_ts).strftime("%H:%M")
-            lines = [f"📋 Bản tin audio {len(batch)} tin gần nhất từ {start_s} - {end_s}:"]
-            for i, item in enumerate(batch, start=1):
-                preview = item["text"].strip().replace("\n", " ")[:_TITLE_PREVIEW_CHARS]
-                lines.append(f"{i}. {preview}")
-            return "\n".join(lines)
+    @staticmethod
+    def _build_list_message(batch: List[dict], start_ts: float, end_ts: float) -> str:
+        start_s = datetime.fromtimestamp(start_ts).strftime("%H:%M")
+        end_s = datetime.fromtimestamp(end_ts).strftime("%H:%M")
+        lines = [f"📋 Bản tin audio {len(batch)} tin gần nhất từ {start_s} - {end_s}:"]
+        for i, item in enumerate(batch, start=1):
+            preview = item["text"].strip().replace("\n", " ")[:_TITLE_PREVIEW_CHARS]
+            lines.append(f"{i}. {preview}")
+        return "\n".join(lines)
 
     async def _build_and_post(self, batch: List[dict]) -> None:
         try:
@@ -242,7 +242,7 @@ class NewsDigestBuffer:
             log.error(f"[{self.channel_id}] [digest] Lỗi tạo/đăng bản audio tổng hợp: {e}")
             await self._notify(f"⚠️ Lỗi khi tạo bản tin audio tổng hợp: {e}")
 
-async def _post_to_channel(self, mp3_bytes: bytes, duration_s: int,
+    async def _post_to_channel(self, mp3_bytes: bytes, duration_s: int,
                                 caption: str, list_message: str) -> None:
         from telethon.tl.types import DocumentAttributeAudio
 

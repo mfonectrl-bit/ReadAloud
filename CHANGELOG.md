@@ -2,6 +2,48 @@
 
 ---
 
+## [0.7.2] — 2026-09-15 — Fix crash digest: `_build_caption` không tồn tại (bug indentation từ [0.7.1])
+
+### Bug report (từ bro, log thật Railway)
+```
+2026-09-14T18:00:14 [ERROR] news_digest: [-1001630229219] [digest]
+Lỗi tạo/đăng bản audio tổng hợp: 'NewsDigestBuffer' object has no
+attribute '_build_caption'
+```
+
+### Nguyên nhân
+Lỗi thụt lề (indentation) trong `core/news_digest.py`, class
+`NewsDigestBuffer` — lọt từ bản sửa [0.7.1]:
+- `_build_caption()` và `_build_list_message()` bị thụt 8 spaces thay
+  vì 4 → nằm LỒNG bên trong `_synth_digest_chunk()` (nested function
+  chết, không bao giờ chạy tới vì `_synth_digest_chunk` đã `return`
+  trước đó) thay vì là method của class → `self._build_caption(...)`
+  ở `_build_and_post()` văng `AttributeError`.
+- `_post_to_channel()` bị thụt 0 spaces → nằm NGOÀI class (module-level
+  function) dù vẫn nhận tham số `self` → cùng loại bug, chưa kịp lộ vì
+  code đã crash ở `_build_caption` trước đó.
+- Xác nhận bằng AST parse: trước fix, `NewsDigestBuffer` chỉ có 5
+  method (`__init__, pending_count, add, _synth_digest_chunk,
+  _build_and_post`) — thiếu đúng 3 hàm trên.
+
+### Đã sửa
+Chỉ sửa thụt lề — kéo `_build_caption`, `_build_list_message`,
+`_post_to_channel` về đúng level 4-space (ngang hàng các method khác
+của class). Không đổi 1 ký tự logic nào bên trong 3 hàm.
+
+### Đã verify
+- AST parse lại: `NewsDigestBuffer` giờ có đủ 8 method (`__init__,
+  pending_count, add, _synth_digest_chunk, _build_caption,
+  _build_list_message, _build_and_post, _post_to_channel`) — PASS.
+- `py_compile` — syntax hợp lệ — PASS.
+- So sánh nội dung từng dòng (bỏ khoảng trắng đầu dòng) giữa bản trước
+  và sau fix: giống hệt 100%, đúng 279/279 dòng — xác nhận CHỈ đổi
+  indentation, không đổi bất kỳ logic/behavior nào khác — PASS.
+- 🔴 CHƯA test thật trên Railway — cần bro deploy và đợi lô 20 tin tiếp
+  theo để xác nhận bản audio tổng hợp đăng thành công, không còn crash.
+
+---
+
 ## [0.7.1] — 2026-09-14 — Câu giới thiệu chỉ đọc ở đầu + cuối audio, không lặp lại mỗi tin
 
 ### Yêu cầu
