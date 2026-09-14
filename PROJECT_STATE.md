@@ -1,7 +1,35 @@
 # PROJECT STATE — News Voice Bot
 
-**Last updated:** 2026-09-13
-**Current version:** v0.6.14 — Fix "toàn bộ đứng luôn" mỗi lần gặp lỗi
+**Last updated:** 2026-09-14
+**Current version:** v0.7.0 — Tính năng mới: **Bản tin audio tổng hợp**
+(digest). Cứ 20 tin vắn mới (đếm độc lập, KHÔNG dùng chung hàng đợi đọc
+live, KHÔNG bị ảnh hưởng bởi tự-pause/idle [0.6.3]) → tự TTS + ghép
+thành 1 file MP3 (chèn chime có sẵn giữa mỗi tin, giọng+accent random
+cho cả lô, tốc độ theo cấu hình kênh, có style instruction "giọng phát
+thanh viên") → đăng thẳng lên chính kênh đang chạy: caption ngắn (tiêu
+đề + khung giờ) trên file audio, danh sách đầy đủ 20 tin đánh số gửi
+thành 1 tin nhắn text riêng reply vào (Telegram giới hạn caption media
+1024 ký tự, 20 dòng dễ vượt nên tách ra — đã xác nhận cách xử lý với
+bro). Bộ đệm chỉ sống trong bộ nhớ tiến trình, restart giữa lô thì mất
+phần dở, đếm lại từ 0 (đã xác nhận, chấp nhận được vì là tính năng phụ
+trợ). File mới `core/news_digest.py`; các file cũ chỉ CỘNG THÊM
+(`pcm_to_mp3()` ở `audio_convert.py`, property `telethon_client` ở
+`voice_manager.py`, 3 điểm nối nhỏ ở `news_engine.py`), không đổi logic
+đọc live đang chạy ổn định. Đã verify bằng test thật với ffmpeg (không
+giả lập): encode MP3 phát được, đúng thứ tự, đúng giới hạn ký tự
+caption/tin nhắn, xử lý đúng khi 1 phần hoặc toàn bộ lô lỗi TTS. 🔴
+CHƯA test thật trên Railway — **cần bro tự xác nhận userbot đã có quyền
+"Post messages" trong kênh trước khi dùng** (trước giờ chỉ cần quyền đọc
++ quản lý voice chat). Xem đầy đủ CHANGELOG [0.7.0].
+
+*(Ghi chú thêm cho [0.6.14]: bro xác nhận sau khi có `connection_retries=None`,
+lỗi `GeneratorExit` vẫn thỉnh thoảng xảy ra nhưng app tự hồi phục được
+— chỉ hơi chậm. Bro chọn KHÔNG cần thêm cơ chế timeout/circuit-breaker
+đã đề xuất, coi như tạm ổn với mức này.)*
+
+---
+
+**Trước đó (v0.6.14):** Fix "toàn bộ đứng luôn" mỗi lần gặp lỗi
 `GeneratorExit`/`Connection._recv_loop`. Nguyên nhân xác nhận qua đọc
 source Telethon thật: `TelegramClient` không truyền `connection_retries`
 → dùng mặc định thư viện = 5 lần, quá 5 lần reconnect thất bại thì
@@ -10,10 +38,7 @@ tác cần mạng treo chết). Đã thêm `connection_retries=None` (vô hạn,
 đúng khuyến nghị chính thức của Telethon cho service 24/7) +
 `retry_delay=4` (giãn từ 1s mặc định) cho cả 2 TelegramClient
 (userbot + bot điều khiển). Đã verify tham số áp dụng đúng vào
-TelegramClient thật (Telethon 1.43.2). 🔴 Bản chất lỗi phụ thuộc network
-thật, không tái hiện được trong sandbox — cần bro theo dõi lần tới gặp
-lại lỗi này xem app có tự hồi phục thay vì đứng im. Xem CHANGELOG
-[0.6.14].
+TelegramClient thật (Telethon 1.43.2).
 
 ---
 

@@ -158,6 +158,15 @@ class VoiceManager:
         """True nếu hiện đang có >=1 người nghe THẬT (không tính userbot)."""
         return bool(self._listeners.get(channel_id))
 
+    @property
+    def telethon_client(self):
+        """[v0.7.0] Trả về Telethon client thô — dùng cho các tác vụ KHÔNG
+        liên quan pytgcalls (VD đăng file lên channel, xem
+        core/news_digest.py). Không thêm method mới nào lên VoiceManager
+        cho việc này — digest tự thao tác thẳng qua client, VoiceManager
+        chỉ lo đúng phần voice chat như từ trước tới giờ."""
+        return self._client
+
     async def start(self) -> None:
         if self._started:
             return

@@ -1,5 +1,27 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-14 (v0.7.0 — tính năng mới: bản tin audio tổng hợp)
+
+- [ ] 🔴 QUAN TRỌNG NHẤT — kiểm tra TRƯỚC KHI deploy: userbot đã có
+      quyền **"Post messages"** trong kênh đang chạy chưa? Trước giờ chỉ
+      cần quyền đọc tin + quản lý voice chat, tính năng mới cần thêm
+      quyền đăng bài. Thiếu quyền này thì digest sẽ luôn báo lỗi (không
+      crash gì, nhưng cũng không đăng được).
+- [ ] 🔴 Deploy v0.7.0, đợi đủ 20 tin vắn thật vào — xác nhận: (1) file
+      audio MP3 lên đúng kênh, phát được, nghe thử chất lượng/tốc độ/
+      chime giữa các tin; (2) tin nhắn danh sách 20 tin gửi riêng ngay
+      sau, reply đúng vào tin audio; (3) `/status` hiển thị đúng tiến độ
+      "X/20 tin đã gom".
+- [ ] 🔴 Theo dõi vài lô đầu xem giọng đọc random có tự nhiên không (đặc
+      biệt giọng phát thanh viên theo instruction mới) — nếu thấy giọng
+      nào đọc tin tức nghe không hợp, báo lại để loại giọng đó khỏi pool
+      random cho tính năng này.
+- [ ] Cân nhắc thêm (chưa làm, đợi bro phản hồi thực tế trước): nếu batch
+      size 20 tin thấy hoặc quá dày hoặc quá thưa so với tốc độ tin thực
+      tế, có thể chỉnh `DIGEST_BATCH_SIZE` ở `core/news_digest.py` (hiện
+      hardcode 20, dễ đổi thành config nếu cần tuỳ biến per-channel sau
+      này).
+
 ## Rà soát 2026-09-13 (v0.6.14 — fix "đứng luôn" sau GeneratorExit)
 
 - [ ] 🔴 QUAN TRỌNG NHẤT: Deploy v0.6.14, theo dõi qua vài ngày — lần

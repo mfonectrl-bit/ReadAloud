@@ -18,6 +18,7 @@ from typing import Optional
 
 from config import TTS_VOICE, VALID_VOICES, TTS_MAX_CHARS_PER_CALL
 from core.audio_convert import pcm_to_pytgcalls, AudioConvertError
+from core.news_digest import NewsDigestBuffer, DIGEST_BATCH_SIZE
 from core.sound_effects import generate_news_stinger_pcm
 from core.state_store import StateStore
 from core.text_utils import build_reading_text, chunk_text
@@ -97,6 +98,17 @@ class NewsEngine:
         # được) — chỉ là lưới an toàn hỏi lại participants thật định kỳ.
         self._idle_poll_task: Optional["asyncio.Task"] = None
 
+        # [v0.7.0] Bản tin audio tổng hợp (digest mỗi 20 tin) — HOÀN TOÀN
+        # độc lập với luồng đọc live phía trên (không dùng chung hàng đợi,
+        # không bị idle-pause ảnh hưởng). Xem core/news_digest.py.
+        self.digest = NewsDigestBuffer(
+            channel_id=channel_id,
+            tts=tts,
+            telethon_client=voice.telethon_client,
+            get_voice_config_fn=self.state.get_voice_config,
+            notify_cb=notify_cb,
+        )
+
         self._notify = notify_cb or (lambda text: asyncio.sleep(0))
         self._refresh_panel = panel_refresh_cb or (lambda cid: asyncio.sleep(0))
 
@@ -106,6 +118,10 @@ class NewsEngine:
 
     # ── Nhận tin nhắn mới từ channel/group đã attach ────────────────────
     async def handle_new_message(self, guid: str, text: str) -> int:
+        # [v0.7.0] Luôn đẩy vào bộ đệm digest bất kể trạng thái live (kể
+        # cả lúc đang idle/pause) — 2 luồng độc lập, xác nhận với bro.
+        self.digest.add(text)
+
         if self._idle:
             # [v0.6.3] Đã xác nhận với bro: tin đến lúc không ai nghe (đã
             # pause) sẽ BỎ HẲN — không lưu vào hàng đợi, không đọc bù khi
@@ -672,6 +688,7 @@ class NewsEngine:
             lines.append("🔇 Nhạc nền: đang TẮT (bấm nút để bật lại).")
         if self._idle:
             lines.append("⏸ Đang tạm dừng do vắng người nghe (banner vẫn giữ, tự bật lại khi có người vào).")
+        lines.append(f"🎧 Bản tin audio tổng hợp: {self.digest.pending_count()}/{DIGEST_BATCH_SIZE} tin đã gom.")
         return "\n".join(lines)
 
     # ── [v0.6.3] Tự pause/resume khi vắng/có người nghe thật ────────────

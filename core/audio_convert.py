@@ -125,3 +125,43 @@ async def convert_file_to_wav48k(input_path: str, output_path: str, volume: floa
     except Exception as e:
         log.error(f"Ngoại lệ convert_file_to_wav48k: {e}")
         return False
+
+
+async def pcm_to_mp3(raw_pcm: bytes, sample_rate: int = PYTGCALLS_RATE,
+                      channels: int = PYTGCALLS_CHANNELS, bitrate: str = "128k") -> bytes:
+    """[v0.7.0] Encode PCM s16le thô (VD nhiều đoạn PCM cùng định dạng
+    PYTGCALLS_RATE/stereo ghép lại, xem core/news_digest.py) sang MP3 —
+    dùng cho bản tin audio tổng hợp đăng lên kênh Telegram, KHÔNG liên
+    quan tới luồng phát trực tiếp qua pytgcalls (khác pcm_to_pytgcalls())."""
+    if not raw_pcm or len(raw_pcm) < 100:
+        raise AudioConvertError("PCM đầu vào quá ngắn hoặc rỗng.")
+
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "s16le", "-ar", str(sample_rate), "-ac", str(channels),
+        "-i", "pipe:0",
+        "-codec:a", "libmp3lame", "-b:a", bitrate,
+        "-f", "mp3", "pipe:1",
+    ]
+
+    t0 = time.perf_counter()
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate(input=raw_pcm)
+        elapsed = time.perf_counter() - t0
+
+        if proc.returncode != 0:
+            raise AudioConvertError(f"ffmpeg lỗi encode mp3: {stderr.decode(errors='ignore')[:500]}")
+        if not stdout:
+            raise AudioConvertError("ffmpeg trả về mp3 rỗng.")
+
+        log.info(f"[Perf] pcm_to_mp3 | in: {len(raw_pcm)}B | out: {len(stdout)}B | time: {elapsed:.3f}s")
+        return stdout
+    except Exception as e:
+        log.error(f"Lỗi pcm_to_mp3: {e}")
+        raise

@@ -2,6 +2,98 @@
 
 ---
 
+## [0.7.0] — 2026-09-14 — Tính năng mới: Bản tin audio tổng hợp (digest 20 tin)
+
+### Yêu cầu
+Bro muốn mở rộng project: cứ mỗi 20 tin vắn mới, tự động tổng hợp thành
+1 file audio duy nhất, đăng thẳng lên chính kênh đang chạy — như 1
+"podcast archive" ngắn, không cần mở kênh mới, không phụ thuộc trạng
+thái phiên Live (pause hay không).
+
+### Thiết kế đã chốt qua nhiều vòng trao đổi với bro
+- Đăng lên **chính kênh đang chạy**, không reply vào tin nào — file độc
+  lập.
+- Trigger tự động sau **đúng 20 tin**, không theo lịch giờ.
+- Chạy **hoàn toàn độc lập** với phiên Live — không bị ảnh hưởng bởi cơ
+  chế tự pause/idle ([0.6.3]), không dùng chung hàng đợi Redis đọc live.
+- Description gồm khung giờ (giờ tin đầu — giờ tin cuối trong lô, tính
+  theo lúc tin **tới bot**) + danh sách 20 tin đánh số, mỗi tin cắt còn
+  tối đa 60 ký tự.
+- **Giới hạn kỹ thuật phát hiện + đã xác nhận cách xử lý với bro**:
+  Telegram giới hạn caption media 1024 ký tự — 20 dòng x tối đa 60 ký tự
+  dễ vượt (worst-case ~1300+ ký tự). Giải pháp: caption trên file audio
+  CHỈ ngắn gọn (tiêu đề + khung giờ), danh sách đầy đủ 20 tin gửi thành 1
+  tin nhắn TEXT riêng, reply ngay vào tin audio vừa đăng để nhóm hiển thị
+  liền nhau trong kênh.
+- Giọng đọc: **random mỗi bản tổng hợp** (không đổi giữa 20 tin trong
+  cùng 1 lô, để nghe liền mạch) — accent (Bắc/Nam) cũng random cùng lúc.
+  Tốc độ: theo đúng cấu hình kênh hiện tại (không random).
+  Có chèn thêm style instruction *"Đây là các bản tin thời sự, đọc bằng
+  giọng phát thanh viên chuyên nghiệp..."* trước mỗi tin khi gửi TTS
+  (cùng cơ chế prefix ngôn ngữ tự nhiên đã verify ở `tts.py::_apply_accent`).
+  Chèn tiếng chime có sẵn (`generate_news_stinger_pcm()`) giữa mỗi tin.
+- Restart giữa chừng lô đang gom dở → **mất phần dở, đếm lại từ 0** (đã
+  xác nhận với bro — bộ đệm chỉ sống trong bộ nhớ tiến trình, KHÔNG dùng
+  Redis, vì đây là tính năng phụ trợ, không phải luồng chính).
+
+### File mới
+`core/news_digest.py` — `NewsDigestBuffer`, 1 instance/channel, sống
+trong `NewsEngine`:
+- `add(text)`: đẩy tin vào bộ đệm in-memory, tự trigger `_build_and_post()`
+  (chạy nền, KHÔNG chặn `handle_new_message()`/luồng đọc live) khi đủ 20.
+- `_build_and_post()`: TTS từng tin riêng (REST, fallback Live API nếu
+  lỗi/timeout — pattern giống `NewsEngine._synth_and_convert()` nhưng
+  **cố tình viết riêng, không dùng chung hàm** để không đụng vào code
+  luồng đọc live đang chạy ổn định). 1 tin lỗi TTS chỉ bỏ qua đúng tin
+  đó, KHÔNG huỷ cả lô — cả lô lỗi hết mới bỏ qua toàn bộ (có báo qua
+  `notify_cb`). Ghép PCM + chime, áp tốc độ 1 LẦN cho cả khối đã ghép
+  (không áp từng đoạn, đỡ méo tiếng hơn), encode MP3, đăng file + tin
+  danh sách riêng.
+- Nhân bản cục bộ `_clean_for_speech()` (y hệt bản trong `news_engine.py`)
+  — không import chéo để tránh circular import VÀ tránh đụng file đang
+  chạy ổn định. **Lưu ý bảo trì:** sửa 1 bên nhớ sửa bên còn lại cho khớp.
+
+### File sửa (đều chỉ CỘNG THÊM, không đổi logic cũ)
+- `core/audio_convert.py`: thêm `pcm_to_mp3()` — encode PCM s16le thô
+  sang MP3 qua `ffmpeg`/`libmp3lame` (khác hẳn `pcm_to_pytgcalls()`,
+  không liên quan luồng phát trực tiếp).
+- `core/voice_manager.py`: thêm property `telethon_client` — trả về
+  Telethon client thô để `news_digest.py` tự `send_file()`/`send_message()`,
+  không thêm method mới nào khác lên `VoiceManager` (nó vẫn chỉ lo đúng
+  phần voice chat như từ trước tới giờ).
+- `core/news_engine.py`: khởi tạo `self.digest` trong `__init__()`, gọi
+  `self.digest.add(text)` ở ĐẦU `handle_new_message()` (TRƯỚC guard
+  `_idle` — luôn ghi nhận bất kể trạng thái live), thêm 1 dòng tiến độ
+  digest vào `cmd_status()`.
+
+### ⚠️ Cần bro tự kiểm tra trước khi dùng thật
+Userbot cần quyền **"Post messages"** trong kênh đang chạy để đăng được
+file audio + tin danh sách (trước giờ chỉ cần quyền đọc tin + quản lý
+voice chat). Nếu thiếu quyền, code sẽ bắt lỗi gọn gàng (không crash cả
+engine) và báo qua `notify_cb`, nhưng vẫn cần bro cấp quyền thì tính
+năng mới thật sự hoạt động.
+
+### Đã verify (test thật với ffmpeg cài trong sandbox, không giả lập)
+- `pcm_to_mp3()`: encode PCM giả lập (sine wave) ra MP3 thật, `ffprobe`
+  đọc lại xác nhận đúng thời lượng, đúng định dạng phát được.
+- `NewsDigestBuffer` full pipeline (mock TTS + Telethon client, ffmpeg
+  thật): gom đủ 20 tin mới trigger, dưới 20 thì chưa đăng gì; file đăng
+  lên đúng là MP3 hợp lệ; caption đúng định dạng và < 1024 ký tự; tin
+  danh sách reply đúng vào tin audio, đủ 20 dòng đúng thứ tự; giọng +
+  accent giống nhau xuyên suốt 1 lô; TTS được gọi đúng 20 lần kèm đúng
+  style instruction; lô kế tiếp tự tích luỹ lại từ 0.
+- Edge case: 20 tin dài tối đa (worst-case) → caption vẫn < 1024, tin
+  danh sách vẫn < 4096 (giới hạn tin nhắn thường), mỗi dòng cắt đúng 60
+  ký tự. 2/20 tin lỗi TTS → vẫn đăng được 18 tin còn lại (không huỷ cả
+  lô). Cả 20 tin lỗi TTS → không đăng gì, có báo lỗi.
+- 🔴 CHƯA test thật trên Railway (cần Telegram/Gemini API thật) — cần
+  bro: (1) xác nhận userbot có quyền "Post messages" trong kênh, (2) đợi
+  đủ 20 tin thật, xác nhận file audio + tin danh sách lên đúng kênh,
+  nghe thử chất lượng/tốc độ/chime, (3) `/status` xem dòng tiến độ digest
+  có đúng không.
+
+---
+
 ## [0.6.14] — 2026-09-13 — Fix "toàn bộ đứng luôn" sau lỗi GeneratorExit/Connection._recv_loop
 
 ### Yêu cầu
