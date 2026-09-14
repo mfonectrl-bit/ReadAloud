@@ -110,7 +110,7 @@ class NewsDigestBuffer:
         # Chạy nền — KHÔNG chặn handle_new_message()/luồng đọc live đang chạy.
         self._flush_task = asyncio.create_task(self._build_and_post(batch))
 
-async def _synth_digest_chunk(self, text: str, voice: str, accent: str) -> bytes:
+    async def _synth_digest_chunk(self, text: str, voice: str, accent: str) -> bytes:
         """Tương tự NewsEngine._synth_and_convert() (REST TTS, fallback
         Live API nếu REST fail/timeout) — cố tình KHÔNG dùng chung hàm với
         NewsEngine để tránh đụng vào code luồng đọc live đang chạy ổn
@@ -144,21 +144,21 @@ async def _synth_digest_chunk(self, text: str, voice: str, accent: str) -> bytes
         # áp 1 lần cho cả khối dài).
         return await pcm_to_pytgcalls(raw_pcm, speed=1.0)
 
-    @staticmethod
-    def _build_caption(count: int, start_ts: float, end_ts: float) -> str:
-        start_s = datetime.fromtimestamp(start_ts).strftime("%H:%M")
-        end_s = datetime.fromtimestamp(end_ts).strftime("%H:%M")
-        return f"🎧 Bản tin audio tổng hợp {count} tin — {start_s} - {end_s}"
+        @staticmethod
+        def _build_caption(count: int, start_ts: float, end_ts: float) -> str:
+            start_s = datetime.fromtimestamp(start_ts).strftime("%H:%M")
+            end_s = datetime.fromtimestamp(end_ts).strftime("%H:%M")
+            return f"🎧 Bản tin audio tổng hợp {count} tin — {start_s} - {end_s}"
 
-    @staticmethod
-    def _build_list_message(batch: List[dict], start_ts: float, end_ts: float) -> str:
-        start_s = datetime.fromtimestamp(start_ts).strftime("%H:%M")
-        end_s = datetime.fromtimestamp(end_ts).strftime("%H:%M")
-        lines = [f"📋 Bản tin audio {len(batch)} tin gần nhất từ {start_s} - {end_s}:"]
-        for i, item in enumerate(batch, start=1):
-            preview = item["text"].strip().replace("\n", " ")[:_TITLE_PREVIEW_CHARS]
-            lines.append(f"{i}. {preview}")
-        return "\n".join(lines)
+        @staticmethod
+        def _build_list_message(batch: List[dict], start_ts: float, end_ts: float) -> str:
+            start_s = datetime.fromtimestamp(start_ts).strftime("%H:%M")
+            end_s = datetime.fromtimestamp(end_ts).strftime("%H:%M")
+            lines = [f"📋 Bản tin audio {len(batch)} tin gần nhất từ {start_s} - {end_s}:"]
+            for i, item in enumerate(batch, start=1):
+                preview = item["text"].strip().replace("\n", " ")[:_TITLE_PREVIEW_CHARS]
+                lines.append(f"{i}. {preview}")
+            return "\n".join(lines)
 
     async def _build_and_post(self, batch: List[dict]) -> None:
         try:
