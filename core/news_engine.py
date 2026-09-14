@@ -106,6 +106,7 @@ class NewsEngine:
             tts=tts,
             telethon_client=voice.telethon_client,
             get_voice_config_fn=self.state.get_voice_config,
+            music=music,
             notify_cb=notify_cb,
         )
 
