@@ -2,6 +2,45 @@
 
 ---
 
+## [0.7.1] — 2026-09-14 — Câu giới thiệu chỉ đọc ở đầu + cuối audio, không lặp lại mỗi tin
+
+### Yêu cầu
+Bro test thật v0.7.0, xác nhận chạy tốt (19/20 tin, do 1 tin lỗi TTS bị
+bỏ qua đúng như thiết kế). Góp ý: câu giới thiệu *"Đây là các bản tin
+thời sự được đọc bằng giọng phát thanh viên chuyên nghiệp, nghiêm túc"*
+đang bị đọc thành tiếng ở ĐẦU MỖI tin (20 lần/bản audio) — nghe rườm.
+Đề xuất: chỉ đọc đúng 1 lần ở đầu tin đầu tiên, và lặp lại y nguyên 1
+lần nữa ở cuối cùng audio — các tin ở giữa chỉ cần phân biệt bằng tiếng
+chime sẵn có là đủ.
+
+### Đã sửa
+`core/news_digest.py::_build_and_post()`:
+- Chỉ prepend `_NEWSREADER_INSTRUCTION` vào tin ĐẦU TIÊN của lô (idx==0
+  trong vòng lặp) — 19 tin còn lại gửi TTS với nội dung thuần, không còn
+  câu giới thiệu.
+- Thêm 1 đoạn TTS riêng ở CUỐI (sau khi xử lý xong toàn bộ tin trong lô)
+  — đọc lại Y NGUYÊN câu giới thiệu, tách bằng chime như mọi đoạn khác
+  (không gắn dính vào tin cuối). Lỗi TTS ở câu kết → bỏ qua, KHÔNG huỷ
+  bản audio đã có sẵn (giữ nguyên các tin đã xử lý thành công).
+- Caption + danh sách tin vẫn đếm đúng số TIN THẬT (không tính đoạn câu
+  kết là 1 "tin" trong danh sách/caption).
+
+### Đã verify
+- Test riêng: xác nhận tin đầu tiên (lần gọi TTS #1) có chứa câu giới
+  thiệu; 19 tin giữa (lần gọi TTS #2-20) HOÀN TOÀN không chứa câu giới
+  thiệu; lần gọi TTS cuối cùng (#21) đúng y nguyên câu giới thiệu, không
+  lẫn nội dung tin nào — PASS.
+- Caption/danh sách vẫn đúng 20 tin, không bị đoạn câu kết làm lệch số
+  thứ tự (không có dòng "21." nào) — PASS.
+- Chạy lại toàn bộ test cũ của [0.7.0] (pcm_to_mp3, full pipeline, edge
+  case lỗi TTS 1 phần/toàn bộ, worst-case độ dài caption) — không hồi
+  quy.
+- 🔴 CHƯA test thật trên Railway — cần bro nghe lại bản digest kế tiếp,
+  xác nhận câu giới thiệu chỉ còn xuất hiện đúng 2 lần (đầu + cuối), các
+  tin ở giữa chỉ có chime phân cách.
+
+---
+
 ## [0.7.0] — 2026-09-14 — Tính năng mới: Bản tin audio tổng hợp (digest 20 tin)
 
 ### Yêu cầu

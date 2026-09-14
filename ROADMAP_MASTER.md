@@ -1,5 +1,18 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-14 (v0.7.1 — sửa câu giới thiệu chỉ đầu+cuối)
+
+- [x] ~~Userbot có quyền "Post messages"~~ — đã xác nhận OK, v0.7.0 đăng
+      bài thành công thật (19/20 tin, ảnh chụp màn hình bro gửi xác nhận).
+- [ ] 🔴 Deploy v0.7.1, nghe thử bản digest kế tiếp — xác nhận câu giới
+      thiệu "giọng phát thanh viên..." giờ chỉ còn nghe đúng 2 lần (mở
+      đầu + kết thúc audio), các tin ở giữa chỉ có tiếng chime phân cách,
+      không còn bị lặp lại 20 lần như trước.
+- [ ] Theo dõi tỉ lệ tin bị lỗi TTS trong mỗi lô (lô đầu 1/20 lỗi) — nếu
+      tỉ lệ lỗi cao/lặp lại thường xuyên, báo lại để đào log tìm nguyên
+      nhân cụ thể (không phải lỗi khẩn cấp, digest vẫn tự bỏ qua đúng tin
+      lỗi và đăng phần còn lại bình thường).
+
 ## Rà soát 2026-09-14 (v0.7.0 — tính năng mới: bản tin audio tổng hợp)
 
 - [ ] 🔴 QUAN TRỌNG NHẤT — kiểm tra TRƯỚC KHI deploy: userbot đã có

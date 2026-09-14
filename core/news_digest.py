@@ -17,7 +17,9 @@ chấp nhận được vì đây chỉ là tính năng phụ trợ, không phả
 Giọng đọc + accent: random MỖI BẢN TỔNG HỢP (không đổi giữa các tin trong
 cùng 1 bản, để nghe liền mạch). Tốc độ: theo đúng cấu hình kênh hiện tại
 (không random). Có chèn thêm 1 style instruction "giọng phát thanh viên"
-trước mỗi tin khi gửi TTS (đã xác nhận với bro).
+— CHỈ đọc ở ĐẦU tin đầu tiên và LẶP LẠI ở CUỐI cùng của cả audio (KHÔNG
+lặp lại trước mỗi tin nữa — [v0.7.1], trước đó bị đọc lặp lại ở mọi tin
+nghe khá rườm; các tin ở giữa chỉ phân biệt bằng tiếng chime).
 """
 import asyncio
 import io
@@ -163,7 +165,7 @@ class NewsDigestBuffer:
 
             segments: List[bytes] = []
             kept_items: List[dict] = []
-            for item in batch:
+            for idx, item in enumerate(batch):
                 text = item["text"].strip()
                 if not text:
                     continue
@@ -172,9 +174,15 @@ class NewsDigestBuffer:
                 chunks = chunk_text(text_for_tts, TTS_MAX_CHARS_PER_CALL)
                 if not chunks:
                     continue
+                tts_text = chunks[0]
+                if idx == 0:
+                    # [v0.7.1] Chỉ đọc câu giới thiệu ở TIN ĐẦU TIÊN của cả
+                    # lô (không lặp lại mỗi tin nữa — xác nhận với bro,
+                    # trước đó bị đọc lặp 20 lần khá rườm). Các tin còn lại
+                    # chỉ phân biệt bằng tiếng chime.
+                    tts_text = _NEWSREADER_INSTRUCTION + tts_text
                 try:
-                    pcm = await self._synth_digest_chunk(
-                        _NEWSREADER_INSTRUCTION + chunks[0], voice, accent)
+                    pcm = await self._synth_digest_chunk(tts_text, voice, accent)
                 except (TTSError, AudioConvertError) as e:
                     log.warning(f"[{self.channel_id}] [digest] Lỗi TTS 1 tin trong lô, bỏ qua "
                                 f"đúng tin đó (không huỷ cả lô): {e}")
@@ -186,6 +194,17 @@ class NewsDigestBuffer:
                 log.warning(f"[{self.channel_id}] [digest] Cả lô {len(batch)} tin đều lỗi TTS — bỏ qua lô này.")
                 await self._notify(f"⚠️ Không tạo được bản tin audio tổng hợp (lỗi TTS toàn bộ {len(batch)} tin).")
                 return
+
+            # [v0.7.1] Đọc lại y nguyên câu giới thiệu ở CUỐI audio (đoạn
+            # âm thanh riêng, tách bằng chime như mọi đoạn khác — không
+            # gắn dính vào tin cuối) — xác nhận với bro. Lỗi TTS ở câu kết
+            # thì bỏ qua, KHÔNG huỷ cả bản audio đã có sẵn.
+            try:
+                closing_pcm = await self._synth_digest_chunk(_NEWSREADER_INSTRUCTION, voice, accent)
+                segments.append(closing_pcm)
+            except (TTSError, AudioConvertError) as e:
+                log.warning(f"[{self.channel_id}] [digest] Lỗi TTS câu kết cuối audio — bỏ qua, "
+                            f"không huỷ cả bản audio: {e}")
 
             chime = generate_news_stinger_pcm()
             combined = segments[0]

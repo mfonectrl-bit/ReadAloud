@@ -1,7 +1,20 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-14
-**Current version:** v0.7.0 — Tính năng mới: **Bản tin audio tổng hợp**
+**Current version:** v0.7.1 — Bro test thật v0.7.0 THÀNH CÔNG (19/20 tin
+lên đúng kênh, 1 tin lỗi TTS bị bỏ qua đúng thiết kế). Góp ý 1 điểm:
+câu giới thiệu "giọng phát thanh viên" bị đọc lặp lại ở ĐẦU MỖI tin (20
+lần/bản) nghe rườm — đã sửa: giờ chỉ đọc đúng 1 lần ở đầu tin đầu tiên +
+lặp lại y nguyên 1 lần ở CUỐI audio (đoạn riêng, tách bằng chime); 19
+tin ở giữa chỉ phân biệt bằng chime, không còn câu giới thiệu. Đã verify
+bằng test riêng (xác nhận đúng vị trí xuất hiện, không lẫn tin nào) +
+chạy lại toàn bộ test [0.7.0] — không hồi quy. Chỉ sửa đúng 1 file
+`core/news_digest.py`. 🔴 Cần bro nghe thử bản digest kế tiếp trên
+Railway xác nhận đúng ý. Xem CHANGELOG [0.7.1].
+
+---
+
+**Trước đó (v0.7.0):** Tính năng mới: **Bản tin audio tổng hợp**
 (digest). Cứ 20 tin vắn mới (đếm độc lập, KHÔNG dùng chung hàng đợi đọc
 live, KHÔNG bị ảnh hưởng bởi tự-pause/idle [0.6.3]) → tự TTS + ghép
 thành 1 file MP3 (chèn chime có sẵn giữa mỗi tin, giọng+accent random
