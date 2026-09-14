@@ -85,11 +85,12 @@ class NewsDigestBuffer:
 
     def __init__(self, channel_id: int, tts: GeminiTTS, telethon_client,
                  get_voice_config_fn: Callable[[], Awaitable[dict]],
-                 notify_cb=None):
+                 music=None, notify_cb=None):
         self.channel_id = channel_id
         self.tts = tts
         self.client = telethon_client
         self._get_voice_config = get_voice_config_fn
+        self.music = music   # [Fix] Lưu thêm tham số music phục vụ quảng cáo/nhạc nền
         self._notify = notify_cb or (lambda text: asyncio.sleep(0))
         self._items: List[dict] = []   # [{"text": str, "arrived_at": float}]
         self._flush_task: Optional["asyncio.Task"] = None
@@ -236,12 +237,29 @@ class NewsDigestBuffer:
             log.error(f"[{self.channel_id}] [digest] Lỗi tạo/đăng bản audio tổng hợp: {e}")
             await self._notify(f"⚠️ Lỗi khi tạo bản tin audio tổng hợp: {e}")
 
-    async def _post_to_channel(self, mp3_bytes: bytes, duration_s: int,
+async def _post_to_channel(self, mp3_bytes: bytes, duration_s: int,
                                 caption: str, list_message: str) -> None:
         from telethon.tl.types import DocumentAttributeAudio
 
+        # Lấy ảnh quảng cáo tiếp theo từ pool (nếu có)
+        ad_image_path = None
+        if self.music:
+            ad_image_path = await self.music.pick_next_ad_image()
+
         buf = io.BytesIO(mp3_bytes)
         buf.name = f"digest_{self.channel_id}_{int(time.time())}.mp3"
+        
+        # Nếu có ảnh quảng cáo, gửi ảnh kèm caption trước hoặc gửi đính kèm
+        if ad_image_path:
+            try:
+                await self.client.send_file(
+                    self.channel_id,
+                    ad_image_path,
+                    caption="📢 Quảng cáo"
+                )
+            except Exception as e:
+                log.warning(f"[{self.channel_id}] Không đăng được ảnh quảng cáo: {e}")
+
         sent = await self.client.send_file(
             self.channel_id,
             buf,
@@ -252,7 +270,4 @@ class NewsDigestBuffer:
                 performer="ReadAloud",
             )],
         )
-        # [v0.7.0] Danh sách đầy đủ gửi RIÊNG 1 tin nhắn text (Telegram
-        # giới hạn caption media 1024 ký tự, 20 dòng dễ vượt) — reply vào
-        # đúng tin audio vừa đăng để nhóm hiển thị liền nhau trong kênh.
         await self.client.send_message(self.channel_id, list_message, reply_to=sent.id)
