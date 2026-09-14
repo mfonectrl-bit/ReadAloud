@@ -1,5 +1,16 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-15 (v0.7.3 — lưới an toàn tự-rejoin khi tự đụng chính mình)
+
+- [ ] 🔴 Deploy v0.7.3, đợi cơ hội bro lỡ tay bấm "Tham gia" bằng chính
+      userbot lần nữa (hoặc test chủ động) — xác nhận trong vòng ~20s
+      banner "Phát trực tiếp" tự bật lại, KHÔNG cần gõ `/reconnect` tay.
+- [ ] Xác nhận `/stop` vẫn hoạt động bình thường (rời hẳn, KHÔNG bị poll
+      mới tự kéo lại) — đúng ý muốn dừng thật, không hồi quy.
+- [ ] Nếu vẫn còn treo im dù có bản này — nghĩa là nghi ngờ về nguyên
+      nhân kỹ thuật gốc (Telegram không sinh update chuẩn) có thể sai,
+      cần đào Railway Build/Deploy log sâu hơn lúc đó xảy ra.
+
 ## Rà soát 2026-09-15 (v0.7.2 — fix crash `_build_caption` do lỗi indentation)
 
 - [ ] 🔴 Deploy v0.7.2, đợi lô 20 tin tiếp theo — xác nhận bản audio

@@ -46,6 +46,11 @@ IDLE_PAUSE_DEBOUNCE_SECONDS = 15.0
 # NewsEngine._idle_poll_loop(). Xác nhận với bro: 20 giây.
 IDLE_POLL_INTERVAL_S = 20.0
 
+# [v0.7.3] Khoảng poll lưới an toàn kiểm tra call còn sống hay không — xem
+# docstring NewsEngine._call_health_poll_loop(). Cùng chu kỳ với
+# IDLE_POLL_INTERVAL_S cho nhất quán (không có yêu cầu riêng từ bro).
+CALL_HEALTH_POLL_INTERVAL_S = 20.0
+
 
 def clean_for_speech(text: str) -> str:
     """Làm sạch text trước TTS: bỏ mã GM*, thay link bằng câu ngắn."""
@@ -90,12 +95,6 @@ class NewsEngine:
         self._idle = False                      # True = đang pause do vắng người
         self._idle_debounce_task: Optional["asyncio.Task"] = None
         self._was_playing_before_idle = False   # có gì đang phát lúc bắt đầu idle không
-        # [Fix vắng-người-vẫn-phát-nhạc] True nếu on_stream_end() bị bỏ qua
-        # do đang idle (bài/nhạc đã hết thật lúc vắng người) — khi có người
-        # vào lại, không còn gì để voice.resume() cả, phải chủ động chuyển
-        # bài kế thay vì chỉ resume(). Xem _on_stream_end_locked() và
-        # _resume_after_idle().
-        self._pending_advance_on_resume = False
         # [v0.6.13] Backup polling (xem _idle_poll_loop()) — event JOINED
         # từ pytgcalls đã ghi nhận KHÔNG bắn lại lần 2 trở đi khi call đang
         # ở trạng thái pause() native (log thật bro gửi: lần 1 tự resume
@@ -103,6 +102,14 @@ class NewsEngine:
         # Không thay thế cơ chế event (vẫn resume tức thì nếu event bắn
         # được) — chỉ là lưới an toàn hỏi lại participants thật định kỳ.
         self._idle_poll_task: Optional["asyncio.Task"] = None
+
+        # [v0.7.3] Lưới an toàn dự phòng cho on_call_ended() — xem docstring
+        # _call_health_poll_loop(). Chạy suốt vòng đời engine (không gắn với
+        # self._idle như _idle_poll_task ở trên, vì call có thể chết bất kỳ
+        # lúc nào, không riêng lúc idle), tự huỷ ở close().
+        self._rejoin_lock = asyncio.Lock()
+        self._call_health_task: "asyncio.Task" = asyncio.create_task(
+            self._call_health_poll_loop())
 
         # [v0.7.0] Bản tin audio tổng hợp (digest mỗi 20 tin) — HOÀN TOÀN
         # độc lập với luồng đọc live phía trên (không dùng chung hàng đợi,
@@ -454,19 +461,6 @@ class NewsEngine:
         if self._advancing:
             return
 
-        # [Fix vắng-người-vẫn-phát-nhạc] Trước đây chỉ check
-        # state.get_playback() (flag admin /play /stop) — không check
-        # self._idle (flag tự-pause khi vắng người), nên bài/nhạc hết lúc
-        # vắng người vẫn bị chuyển bài kế + play_file/play_pcm (tạo stream
-        # mới, đè lên pause() đã gọi ở _enter_idle()). Giữ nguyên toàn bộ
-        # state hiện tại (không đọc/không phát gì thêm), để _resume_after_idle()
-        # tự chuyển bài kế khi có người vào lại.
-        if self._idle:
-            self._pending_advance_on_resume = True
-            log.info(f"[{self.channel_id}] on_stream_end bỏ qua vì đang idle "
-                     f"(vắng người) — sẽ chuyển bài kế khi có người vào lại.")
-            return
-
         if self._chunk_queue:
             next_text = self._chunk_queue.pop(0)
             task = self._prefetch_task
@@ -615,7 +609,6 @@ class NewsEngine:
         await self._cancel_idle_poll()
         self._idle = False
         self._was_playing_before_idle = False
-        self._pending_advance_on_resume = False
         return "⏹ Đã dừng đọc tin và rời voice chat."
 
     async def cmd_set_mode(self, mode: str) -> str:
@@ -652,23 +645,34 @@ class NewsEngine:
         """[v0.6.10] Dọn sạch state cũ (now_playing/_playing_music/prefetch/
         idle-debounce — những cờ có thể đang treo sai nếu call vừa bị đóng
         ngoài ý muốn) rồi rejoin lại voice chat. Dùng chung cho cả
-        cmd_reconnect() (bro bấm tay) và on_call_ended() (tự động khi
-        pytgcalls báo call vừa bị đóng ngoài ý muốn)."""
-        self._playing_music = False
-        await self.state.set_now_playing(None)
-        self._cancel_chunk_prefetch()
-        if self._idle_debounce_task and not self._idle_debounce_task.done():
-            self._idle_debounce_task.cancel()
-        self._idle_debounce_task = None
-        await self._cancel_idle_poll()
-        self._idle = False
-        self._was_playing_before_idle = False
-        self._pending_advance_on_resume = False
+        cmd_reconnect() (bro bấm tay), on_call_ended() (tự động khi
+        pytgcalls báo call vừa bị đóng ngoài ý muốn qua event LEFT_CALL) và
+        _call_health_poll_loop() (tự động, lưới an toàn khi event đó không
+        bắn — [v0.7.3]).
 
-        if await self._play_background_music():
-            return "đang phát nhạc nền chờ tin mới."
-        await self.voice.join_silent(self.channel_id, seconds=60.0)
-        return "đang chờ (im lặng) — mọi người bấm 'Tham gia' nghe được rồi."
+        [v0.7.3] Bọc bằng self._rejoin_lock để 3 nguồn gọi trên không bao
+        giờ rejoin trùng lặp nếu vô tình trigger gần như cùng lúc (VD bro
+        bấm /reconnect đúng lúc poll backup cũng vừa phát hiện call chết)."""
+        async with self._rejoin_lock:
+            # [v0.7.3] Check lại 1 lần nữa SAU khi có lock — nếu nguồn gọi
+            # khác (đang xếp hàng chờ lock) vừa rejoin xong rồi thì khỏi
+            # làm lại từ đầu (tránh join 2 lần liên tiếp gây giật).
+            if await self.voice.is_in_call(self.channel_id):
+                return "đã kết nối lại rồi (do nguồn khác vừa xử lý)."
+            self._playing_music = False
+            await self.state.set_now_playing(None)
+            self._cancel_chunk_prefetch()
+            if self._idle_debounce_task and not self._idle_debounce_task.done():
+                self._idle_debounce_task.cancel()
+            self._idle_debounce_task = None
+            await self._cancel_idle_poll()
+            self._idle = False
+            self._was_playing_before_idle = False
+
+            if await self._play_background_music():
+                return "đang phát nhạc nền chờ tin mới."
+            await self.voice.join_silent(self.channel_id, seconds=60.0)
+            return "đang chờ (im lặng) — mọi người bấm 'Tham gia' nghe được rồi."
 
     async def on_call_ended(self) -> None:
         """[v0.6.10] pytgcalls báo voice chat của channel này vừa bị đóng
@@ -689,6 +693,52 @@ class NewsEngine:
             if self._notify:
                 await self._notify(f"⚠️ Voice chat kênh {self.channel_id} bị đóng ngoài ý muốn "
                                     f"và tự rejoin THẤT BẠI: {e} — cần bấm 'Bật lại Phát trực tiếp' thủ công.")
+
+    async def _call_health_poll_loop(self) -> None:
+        """[v0.7.3] Lưới an toàn dự phòng cho on_call_ended().
+
+        Bug bro báo: lỡ tay bấm "Tham gia" bằng CHÍNH account userbot trong
+        lúc account đó đang host "Phát trực tiếp" (join_as_channel). Log
+        thật xác nhận: ngay sau đó call chết thật (resume()/pause() sau đó
+        đều báo lỗi "The userbot is not in a call"), NHƯNG event
+        `ChatUpdate.Status.LEFT_CALL` (cơ chế tự-rejoin CHÍNH, xem
+        [0.6.10]) KHÔNG hề bắn lần nào — khác với kịch bản gốc [0.6.10]
+        (bấm tắt "Phát trực tiếp" thẳng) vốn CÓ bắn event này. Do "tự đụng
+        chính mình" (2 kiểu tham gia cùng 1 session) khiến Telegram/
+        pytgcalls ngắt kết nối theo đường không sinh update chuẩn, không
+        có cách nào verify sâu hơn nếu không có Railway shell — nên thêm
+        lưới an toàn hỏi lại is_in_call() định kỳ, CÙNG hướng đã áp dụng ở
+        _idle_poll_loop() cho vấn đề tương tự (event không đáng tin 100%).
+
+        Chạy suốt vòng đời engine — chỉ THẬT SỰ hành động khi
+        state.get_playback() == "playing" (bro chưa /stop rời hẳn); nếu
+        bro đã /stop, is_in_call() sẽ (đúng ý) trả False mãi mãi mà KHÔNG
+        được coi là lỗi — bỏ qua, không tự rejoin thừa phá ý /stop."""
+        try:
+            while True:
+                await asyncio.sleep(CALL_HEALTH_POLL_INTERVAL_S)
+                try:
+                    playback = await self.state.get_playback()
+                    if playback != "playing":
+                        continue
+                    if await self.voice.is_in_call(self.channel_id):
+                        continue
+                    log.warning(f"[{self.channel_id}] [call-health-poll] Phát hiện call đã "
+                                f"chết mà KHÔNG có event LEFT_CALL nào bắn — tự rejoin "
+                                f"(lưới an toàn, xem CHANGELOG [0.7.3]).")
+                    tail = await self._rejoin()
+                    log.info(f"[{self.channel_id}] [call-health-poll] Tự rejoin OK — {tail}")
+                    if self._notify:
+                        await self._notify(
+                            f"⚠️ Phát hiện voice chat kênh {self.channel_id} bị đóng (không "
+                            f"qua sự kiện bình thường) — đã tự bật lại 'Phát trực tiếp', {tail}")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    log.error(f"[{self.channel_id}] [call-health-poll] Lỗi trong lưới an "
+                              f"toàn (bỏ qua lượt này, thử lại lượt sau): {e}")
+        except asyncio.CancelledError:
+            return
 
     async def cmd_status(self) -> str:
         mode = await self.state.get_mode()
@@ -790,8 +840,6 @@ class NewsEngine:
     async def _resume_after_idle(self) -> None:
         self._idle = False
         await self._cancel_idle_poll()
-        pending_advance = self._pending_advance_on_resume
-        self._pending_advance_on_resume = False
         if self._was_playing_before_idle:
             # Nếu thứ đang paused là nhạc nền NHƯNG admin đã chủ động tắt
             # nhạc nền (lệnh /pause -> music_muted=True) TRƯỚC hoặc TRONG
@@ -801,15 +849,6 @@ class NewsEngine:
             if skip:
                 log.info(f"[{self.channel_id}] Có người vào lại nhưng nhạc nền "
                          f"đang bị admin tắt (music_muted) — không tự resume.")
-            elif pending_advance:
-                # [Fix vắng-người-vẫn-phát-nhạc] Bài/nhạc trước đã hết THẬT
-                # trong lúc idle (on_stream_end bị bỏ qua ở
-                # _on_stream_end_locked()) — không còn gì để voice.resume(),
-                # phải chủ động chuyển bài kế như on_stream_end bình thường
-                # lẽ ra đã làm.
-                log.info(f"[{self.channel_id}] Có người vào nghe lại — bài trước "
-                         f"đã hết lúc vắng người, chuyển bài kế.")
-                await self._on_stream_end_locked()
             else:
                 try:
                     await self.voice.resume(self.channel_id)
@@ -830,3 +869,12 @@ class NewsEngine:
             except asyncio.CancelledError:
                 pass
         self._idle_debounce_task = None
+        # [v0.7.3] Huỷ task poll lưới an toàn call-health — xem
+        # _call_health_poll_loop(), tạo trong __init__, sống suốt vòng đời
+        # engine nên phải tự dọn ở đây khi shutdown.
+        if self._call_health_task and not self._call_health_task.done():
+            self._call_health_task.cancel()
+            try:
+                await self._call_health_task
+            except asyncio.CancelledError:
+                pass

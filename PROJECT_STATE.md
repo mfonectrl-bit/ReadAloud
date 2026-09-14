@@ -1,7 +1,27 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-15
-**Current version:** v0.7.2 — Fix crash: bản sửa [0.7.1] bị lỗi thụt lề
+**Current version:** v0.7.3 — Thêm lưới an toàn tự-rejoin cho kịch bản
+bro lỡ tay bấm "Tham gia" bằng CHÍNH account userbot trong lúc đang host
+"Phát trực tiếp" — khác kịch bản gốc [0.6.10] (bấm tắt thẳng, CÓ bắn
+event `LEFT_CALL`), lần này Telegram ngắt kết nối theo đường KHÔNG sinh
+event đó (log thật xác nhận: không dòng nào báo "bị đóng NGOÀI Ý MUỐN"),
+khiến cơ chế tự-rejoin cũ (chỉ dựa đúng 1 event) treo im ~2.5 phút tới
+khi bro tự `/reconnect`. Đã thêm task poll dự phòng `_call_health_poll_loop()`
+(mỗi 20s, cùng chu kỳ với poll "có người nghe" của [0.6.13]) hỏi lại
+`is_in_call()` THẬT, chỉ hành động khi `playback=="playing"` (tôn trọng
+`/stop`, không rejoin thừa). Thêm `_rejoin_lock` tránh 3 nguồn gọi
+`_rejoin()` (event/`/reconnect`/poll) trùng lặp. Verify bằng 4 test mock
+dùng đúng code thật (call chết không event → tự rejoin; đã `/stop` →
+không rejoin thừa; call sống bình thường → không rejoin thừa; nhiều
+nguồn trigger cùng lúc → chỉ rejoin đúng 1 lần) — PASS cả 4, diff xác
+nhận chỉ cộng thêm code, không đổi logic cũ. Chỉ sửa 1 file
+`core/news_engine.py`. 🔴 Cần bro test lại đúng kịch bản lỡ tay trên
+Railway. Xem CHANGELOG [0.7.3].
+
+---
+
+**Trước đó (v0.7.2):** — Fix crash: bản sửa [0.7.1] bị lỗi thụt lề
 (indentation) khiến `_build_caption()`, `_build_list_message()`,
 `_post_to_channel()` không còn là method của class `NewsDigestBuffer`
 (2 hàm đầu lồng chết bên trong `_synth_digest_chunk`, hàm cuối rơi ra

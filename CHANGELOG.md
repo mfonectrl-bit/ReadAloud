@@ -2,6 +2,74 @@
 
 ---
 
+## [0.7.3] — 2026-09-15 — Thêm lưới an toàn tự-rejoin khi bro lỡ tay tự đụng chính mình (bấm "Tham gia" bằng chính userbot)
+
+### Bug report (từ bro, log thật Railway)
+Bro lỡ tay bấm nút "Tham gia" trong lúc đang dùng CHÍNH account userbot
+(account đang host "Phát trực tiếp") → banner "Phát trực tiếp" tắt hẳn
+ngay sau đó, không còn nút tham gia, app KHÔNG tự load lại.
+
+```
+18:51:46 [WARNING] Lỗi resume khi có người vào lại: The userbot is not in a call
+18:52:19 [WARNING] Lỗi pause khi vắng người: The userbot is not in a call
+        ... (im lặng hơn 1 phút, KHÔNG có log "bị đóng NGOÀI Ý MUỐN" nào)
+18:53:59 [INFO] cmd_reconnect(): call thực sự đã bị đóng — dọn state cũ trước khi rejoin
+```
+(dòng cuối chỉ xuất hiện vì bro tự gõ `/reconnect` tay ~2.5 phút sau).
+
+### Nguyên nhân
+Khác kịch bản gốc đã fix ở [0.6.10] (bấm tắt "Phát trực tiếp" thẳng — CÓ
+bắn event `ChatUpdate.Status.LEFT_CALL`). Lần này bro "tự đụng chính
+mình": 1 session Telegram vừa host (join_as_channel ẩn danh) vừa tự bấm
+"Tham gia" (tài khoản thật) → Telegram/pytgcalls âm thầm ngắt kết nối
+theo đường KHÔNG sinh event `LEFT_CALL` chuẩn (log xác nhận: không có
+dòng "Voice chat bị đóng NGOÀI Ý MUỐN" nào — handler đó chưa từng
+chạy). Cơ chế tự-rejoin [0.6.10] hoàn toàn dựa vào đúng 1 event này nên
+không có đường dự phòng nào khác → treo im tới khi bro tự bấm
+`/reconnect`.
+
+(🔴 Lưu ý: không có Railway shell để đào raw update Telegram thật lúc
+đó — đây là suy luận từ log + đọc lại source, đã xác nhận với bro trước
+khi sửa, không phải đoán mò vô căn cứ.)
+
+### Đã sửa
+`core/news_engine.py`:
+- Thêm `_call_health_poll_loop()` — task chạy suốt vòng đời `NewsEngine`
+  (tạo trong `__init__`, huỷ trong `close()`), mỗi
+  `CALL_HEALTH_POLL_INTERVAL_S` (20s, cùng chu kỳ `IDLE_POLL_INTERVAL_S`)
+  hỏi lại `voice.is_in_call()` THẬT — nếu `state.get_playback() ==
+  "playing"` (bro chưa `/stop` rời hẳn) mà call đã chết, tự gọi lại
+  `_rejoin()` sẵn có (KHÔNG viết logic rejoin mới) + notify riêng cho bro.
+  Đây là lưới an toàn THỨ 2, không thay thế event `LEFT_CALL` (vẫn là
+  đường CHÍNH, nhanh hơn) — cùng nguyên lý đã dùng ở `_idle_poll_loop()`
+  ([0.6.13]) cho vấn đề "event không đáng tin 100%" tương tự.
+- Nếu `playback != "playing"` (bro đã `/stop`) → **cố tình bỏ qua**, dù
+  `is_in_call()` trả False mãi mãi cũng không coi là lỗi — tránh tự
+  rejoin thừa phá ý `/stop` của bro.
+- Thêm `self._rejoin_lock` (asyncio.Lock) bọc quanh `_rejoin()` — do giờ
+  có 3 nguồn có thể gọi `_rejoin()` cùng lúc (event, `/reconnect` tay,
+  poll mới) thay vì 2 như trước, cần khoá tránh rejoin trùng lặp gây
+  giật nếu 2 nguồn trigger gần như đồng thời. Có check lại `is_in_call()`
+  ngay sau khi có lock để bỏ qua nếu nguồn khác vừa xử lý xong.
+
+### Đã verify (mock, dùng ĐÚNG code thật trong `news_engine.py`, không viết lại logic riêng để test)
+- Call chết mà KHÔNG có event `LEFT_CALL` nào bắn (đúng mô phỏng log
+  thật) — poll tự phát hiện + tự rejoin + notify đúng — PASS.
+- Đã `/stop` (`playback="idle"`) — poll **KHÔNG** tự rejoin dù
+  `is_in_call()` mãi mãi False — PASS (không phá ý `/stop`).
+- Call vẫn sống bình thường — poll **KHÔNG** rejoin thừa — PASS.
+- 3 lần gọi `/reconnect` tay + poll backup trigger gần như cùng lúc —
+  chỉ rejoin **ĐÚNG 1 lần** nhờ lock, không giật lặp — PASS.
+- `py_compile` + so sánh diff toàn file với bản trước: chỉ CỘNG THÊM
+  code mới, không đổi 1 dòng logic cũ nào (idle-pause/resume, `/stop`,
+  `/skip`, digest, cmd_reconnect nhánh cũ...) — không hồi quy.
+- 🔴 CHƯA test thật trên Railway — cần bro: (1) thử lại đúng kịch bản lỡ
+  tay bấm "Tham gia" bằng chính userbot, đợi tối đa ~20s xem có tự bật
+  lại "Phát trực tiếp" không cần bấm `/reconnect` nữa không; (2) `/stop`
+  bình thường xác nhận KHÔNG bị tự rejoin lại (đúng ý muốn dừng thật).
+
+---
+
 ## [0.7.2] — 2026-09-15 — Fix crash digest: `_build_caption` không tồn tại (bug indentation từ [0.7.1])
 
 ### Bug report (từ bro, log thật Railway)
