@@ -1,7 +1,28 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-15
-**Current version:** v0.7.3 — Thêm lưới an toàn tự-rejoin cho kịch bản
+**Current version:** v0.7.4 — Bro hỏi về warning `[FastTelethon] Tải đa
+luồng thất bại ('Photo' object has no attribute 'size')` trong log —
+xác nhận không phải crash (đã tự fallback OK), nguyên nhân: thư viện
+`FastTelethonhelper` chỉ hỗ trợ `Document`, không hỗ trợ `Photo` (không
+có `.size`) → MỌI lần tải ảnh quảng cáo đều thử-rồi-fail trước khi
+fallback, tốn thời gian + log warning thừa. Đã sửa: nhận diện Photo
+ngay từ đầu, bỏ qua fast-path, tải thẳng `download_media` mặc định —
+không còn warning thừa. Video quảng cáo (`MessageMediaDocument`, cùng
+loại đã chạy tốt với audio) **không cần sửa** — về cấu trúc sẽ tải
+nhanh bình thường, nhưng 🔴 CHƯA test bằng video thật (pool hiện có 0
+video) — bro sẽ gửi log khi kiếm được video quảng cáo để xác nhận. Đã
+verify bằng 3 test mock dùng code thật (Photo bỏ fast-path sạch;
+Document hợp lệ vẫn fast-path bình thường; Document lỗi thật vẫn
+fallback+warning như cũ) — PASS cả 3, diff xác nhận chỉ thêm nhánh mới
+cho Photo, không đổi code Document. Chỉ sửa 1 file
+`core/fast_telethon.py`. 🔴 Cần bro xác nhận lần đăng digest kế tiếp có
+ảnh quảng cáo — hết warning FastTelethon, ảnh vẫn đăng bình thường. Xem
+CHANGELOG [0.7.4].
+
+---
+
+**Trước đó (v0.7.3):** — Thêm lưới an toàn tự-rejoin cho kịch bản
 bro lỡ tay bấm "Tham gia" bằng CHÍNH account userbot trong lúc đang host
 "Phát trực tiếp" — khác kịch bản gốc [0.6.10] (bấm tắt thẳng, CÓ bắn
 event `LEFT_CALL`), lần này Telegram ngắt kết nối theo đường KHÔNG sinh

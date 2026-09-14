@@ -1,5 +1,16 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-15 (v0.7.4 — bỏ fast-path thừa cho ảnh quảng cáo)
+
+- [ ] 🔴 Deploy v0.7.4, xác nhận lần đăng digest kế tiếp có ảnh quảng
+      cáo — hết log warning `[FastTelethon] Tải đa luồng thất bại`,
+      ảnh vẫn tải + đăng kèm bình thường.
+- [ ] 🔴 QUAN TRỌNG — bro gửi log khi kiếm được video quảng cáo thật để
+      test: xác nhận video quảng cáo tải qua fast-path bình thường
+      (KHÔNG lỗi tương tự ảnh) — hiện tại mới chỉ phân tích cấu trúc
+      code (Document có `.size`, giống audio đã chạy tốt), CHƯA có log
+      thật xác nhận 100%.
+
 ## Rà soát 2026-09-15 (v0.7.3 — lưới an toàn tự-rejoin khi tự đụng chính mình)
 
 - [ ] 🔴 Deploy v0.7.3, đợi cơ hội bro lỡ tay bấm "Tham gia" bằng chính

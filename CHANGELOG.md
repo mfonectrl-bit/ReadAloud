@@ -2,6 +2,56 @@
 
 ---
 
+## [0.7.4] — 2026-09-15 — Bỏ fast-path thừa cho ảnh quảng cáo (luôn fail, gây warning vô ích mỗi lần tải)
+
+### Yêu cầu
+Bro hỏi log warning `[FastTelethon] Tải đa luồng thất bại ('Photo'
+object has no attribute 'size')` — xác nhận: WARNING không phải lỗi
+crash, đã tự fallback thành công, nhưng xảy ra MỌI LẦN tải ảnh quảng
+cáo (không phải ngẫu nhiên). Bro xác nhận sửa phần ảnh trước, video để
+dành test sau khi kiếm được video quảng cáo thật.
+
+### Nguyên nhân
+`FastTelethonhelper` (thư viện đa luồng bên thứ 3) chỉ hỗ trợ
+`Document` (có `.size`) — `Photo` Telegram lưu nhiều `.sizes` khác
+nhau, không có `.size` đơn → `download_media_fast()` LUÔN thử fast-path
+trước cho cả Photo lẫn Document, Photo LUÔN fail, tốn 1 lượt thử vô ích
++ log warning mỗi lần, rồi mới fallback `download_media` mặc định
+(vẫn tải được, chỉ chậm hơn 1 chút do đơn luồng).
+- **Video quảng cáo (đã phân tích, KHÔNG đổi code):** cả 2 kiểu gửi
+  video Telegram ("Video" hay "File") đều là `MessageMediaDocument` →
+  `Document` CÓ `.size`, cùng loại object với audio (đã chạy tốt qua
+  fast-path, xác nhận qua log thật) — về cấu trúc SẼ tải nhanh bình
+  thường, không rơi vào lỗi này. 🔴 Pool hiện có 0 video quảng cáo nên
+  chưa test bằng video thật — bro gửi log khi có video để xác nhận
+  100%.
+
+### Đã sửa
+`core/fast_telethon.py::download_media_fast()`:
+- Nhận diện `MessageMediaPhoto` NGAY TỪ ĐẦU (trước khi vào nhánh thử
+  fast-path) → bỏ qua hẳn fast-path, tải thẳng bằng `client.download_media()`
+  mặc định — KHÔNG còn log warning "thất bại" (đây giờ là đường đi BÌNH
+  THƯỜNG cho ảnh, không phải lỗi bất ngờ cần cảnh báo).
+- `MessageMediaDocument` (audio/video) **hoàn toàn không đổi** — vẫn thử
+  fast-path trước như cũ, vẫn fallback + log warning nếu fast-path lỗi
+  thật (giữ nguyên hành vi cũ cho trường hợp lỗi bất ngờ thật sự).
+
+### Đã verify (mock, dùng ĐÚNG code thật trong `fast_telethon.py`)
+- Photo → bỏ qua fast-path hẳn (0 lần gọi `FastTelethonhelper`), tải
+  thẳng `download_media`, KHÔNG có log warning — PASS.
+- Document hợp lệ (mô phỏng video/audio) → vẫn thử fast-path trước, tải
+  thành công qua fast-path, không cần fallback — PASS (không hồi quy).
+- Document lỗi thật (mô phỏng lỗi bất ngờ khác, không phải do Photo) →
+  vẫn fallback `download_media` + vẫn log warning như cũ — PASS (không
+  mất khả năng cảnh báo lỗi thật).
+- `py_compile` + diff toàn file: chỉ thêm nhánh early-return cho Photo,
+  nhánh Document giữ nguyên 100% code cũ — không hồi quy.
+- 🔴 CHƯA test thật trên Railway — cần bro xác nhận lần đăng digest kế
+  tiếp có ảnh quảng cáo: không còn thấy log warning FastTelethon nữa,
+  ảnh vẫn đăng kèm bình thường.
+
+---
+
 ## [0.7.3] — 2026-09-15 — Thêm lưới an toàn tự-rejoin khi bro lỡ tay tự đụng chính mình (bấm "Tham gia" bằng chính userbot)
 
 ### Bug report (từ bro, log thật Railway)

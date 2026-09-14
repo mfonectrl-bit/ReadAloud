@@ -17,19 +17,37 @@ log = get_logger("fast_telethon")
 
 async def download_media_fast(client: TelegramClient, message: Message, output_path: str) -> Optional[str]:
     """Tải file đa luồng từ Telegram bằng FastTelethon.
-    
+
     Fallback về `client.download_media` mặc định nếu xảy ra lỗi hoặc bị cancel.
-    """
+
+    [v0.7.4] `Photo` (ảnh, `MessageMediaPhoto`) KHÔNG được thử qua fast-path
+    nữa — đã xác nhận `FastTelethonhelper.download_file()` LUÔN fail với
+    ảnh (`'Photo' object has no attribute 'size'` — thư viện chỉ hỗ trợ
+    `Document`, ảnh Telegram lưu nhiều `.sizes` chứ không có `.size` đơn,
+    xem CHANGELOG [0.7.4]). Trước bản này mọi ảnh quảng cáo đều thử
+    fast-path trước rồi mới fail → fallback, tốn 1 lượt thử vô ích + log
+    warning mỗi lần. Giờ nhận diện Photo NGAY TỪ ĐẦU, tải thẳng bằng
+    `download_media` mặc định, không qua bước thử-rồi-fail nữa.
+    `Document` (audio/video quảng cáo) KHÔNG đổi — vẫn thử fast-path trước
+    như cũ, vì `Document` CÓ `.size`, đã xác nhận chạy tốt qua log thật."""
     if not message or not message.media:
         return None
 
+    if isinstance(message.media, MessageMediaPhoto):
+        # [v0.7.4] Biết trước chắc chắn fast-path sẽ fail — bỏ qua hẳn,
+        # tải thẳng bằng download_media mặc định (KHÔNG log warning, vì
+        # đây là đường đi BÌNH THƯỜNG cho Photo, không phải lỗi bất ngờ).
+        try:
+            return await client.download_media(message, file=output_path)
+        except Exception as e:
+            log.error(f"[FastTelethon] Lỗi tải ảnh Telegram: {e}")
+            return None
+
     try:
-        # Bóc tách đối tượng Document/Photo thực sự từ MessageMedia
+        # Bóc tách đối tượng Document thực sự từ MessageMedia
         media_obj = None
         if isinstance(message.media, MessageMediaDocument):
             media_obj = message.media.document
-        elif isinstance(message.media, MessageMediaPhoto):
-            media_obj = message.media.photo
 
         if media_obj:
             # Mở file an toàn với context manager
