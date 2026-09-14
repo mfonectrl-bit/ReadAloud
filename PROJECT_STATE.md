@@ -1,7 +1,19 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-15
-**Current version:** v0.7.4 — Bro hỏi về warning `[FastTelethon] Tải đa
+**Current version:** v0.7.5 — Bro báo (kèm ảnh thật): danh sách 20 tin
+kèm bản audio tổng hợp bị cắt ~60 ký tự nhưng KHÔNG có "..." báo hiệu —
+câu cụt trơ, thiếu code nối dấu ba chấm ngay từ đầu (không phải hồi
+quy). Đã sửa `_build_list_message()`: chỉ nối "..." khi câu gốc THẬT
+SỰ dài hơn 60 ký tự (không thêm thừa vào câu vốn ngắn sẵn). Verify 3
+test mock trích đúng hàm thật (câu dài có "...", câu ngắn không thêm
+thừa, biên đúng 60 ký tự) — PASS cả 3. Chỉ sửa 1 file
+`core/news_digest.py`. 🔴 Cần bro xác nhận lần đăng digest kế tiếp thấy
+"..." đúng chỗ. Xem CHANGELOG [0.7.5].
+
+---
+
+**Trước đó (v0.7.4):** — Bro hỏi về warning `[FastTelethon] Tải đa
 luồng thất bại ('Photo' object has no attribute 'size')` trong log —
 xác nhận không phải crash (đã tự fallback OK), nguyên nhân: thư viện
 `FastTelethonhelper` chỉ hỗ trợ `Document`, không hỗ trợ `Photo` (không

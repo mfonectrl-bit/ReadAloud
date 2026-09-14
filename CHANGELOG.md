@@ -2,6 +2,35 @@
 
 ---
 
+## [0.7.5] — 2026-09-15 — Fix thiếu "..." khi cắt tiêu đề tin trong danh sách kèm bản audio tổng hợp
+
+### Bug report (từ bro, kèm ảnh chụp thật)
+Danh sách 20 tin gửi kèm bản audio tổng hợp: tiêu đề bị cắt đúng ~60 ký
+tự (đúng như thiết kế) nhưng KHÔNG có dấu "..." báo hiệu bị cắt — câu
+cụt trơ ra không dấu hiệu, dễ hiểu lầm là tin gốc vốn ngắn vậy (ảnh chụp
+thật: `"1. GM3.1: Amazon Prime Video đối đầu TikTok với các đoạn tin tứ"`
+— cụt giữa từ, không "...").
+
+### Nguyên nhân
+`core/news_digest.py::_build_list_message()`: dòng cắt chuỗi
+`item["text"]...[:_TITLE_PREVIEW_CHARS]` chỉ cắt, chưa từng có code nối
+thêm `"..."` — thiếu ngay từ đầu (không phải hồi quy).
+
+### Đã sửa
+`core/news_digest.py::_build_list_message()`: chỉ nối `"..."` khi câu
+gốc THẬT SỰ dài hơn `_TITLE_PREVIEW_CHARS` (60), tránh nối thừa vào câu
+vốn đã ngắn sẵn hơn 60 ký tự.
+
+### Đã verify (mock, trích đúng hàm thật từ `news_digest.py` ra test, không viết lại logic riêng)
+- Câu 80 ký tự → cắt đúng 60 + có `"..."` — PASS.
+- Câu ngắn (< 60 ký tự) → giữ nguyên, KHÔNG thêm `"..."` thừa — PASS.
+- Câu đúng biên 60 ký tự → không cắt, không thêm `"..."` thừa — PASS.
+- `py_compile` — syntax hợp lệ.
+- 🔴 CHƯA test thật trên Railway — cần bro xác nhận lần đăng digest kế
+  tiếp: tin nào bị cắt phải thấy "..." ở cuối, tin ngắn thì không.
+
+---
+
 ## [0.7.4] — 2026-09-15 — Bỏ fast-path thừa cho ảnh quảng cáo (luôn fail, gây warning vô ích mỗi lần tải)
 
 ### Yêu cầu

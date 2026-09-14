@@ -156,7 +156,13 @@ class NewsDigestBuffer:
         end_s = datetime.fromtimestamp(end_ts).strftime("%H:%M")
         lines = [f"📋 Bản tin audio {len(batch)} tin gần nhất từ {start_s} - {end_s}:"]
         for i, item in enumerate(batch, start=1):
-            preview = item["text"].strip().replace("\n", " ")[:_TITLE_PREVIEW_CHARS]
+            full_text = item["text"].strip().replace("\n", " ")
+            preview = full_text[:_TITLE_PREVIEW_CHARS]
+            # [v0.7.5] Bro báo: cắt 60 ký tự nhưng KHÔNG có "..." báo hiệu
+            # câu bị cụt — chỉ nối "..." khi THẬT SỰ bị cắt (câu gốc dài
+            # hơn 60 ký tự), tránh nối thừa vào câu vốn đã ngắn sẵn.
+            if len(full_text) > _TITLE_PREVIEW_CHARS:
+                preview += "..."
             lines.append(f"{i}. {preview}")
         return "\n".join(lines)
 

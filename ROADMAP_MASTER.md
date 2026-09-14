@@ -1,5 +1,11 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-15 (v0.7.5 — fix thiếu "..." khi cắt tiêu đề tin trong danh sách digest)
+
+- [ ] 🔴 Deploy v0.7.5, xác nhận lần đăng digest kế tiếp: tin bị cắt
+      phải thấy "..." ở cuối dòng, tin ngắn (< 60 ký tự) thì giữ nguyên
+      không có "..." thừa.
+
 ## Rà soát 2026-09-15 (v0.7.4 — bỏ fast-path thừa cho ảnh quảng cáo)
 
 - [ ] 🔴 Deploy v0.7.4, xác nhận lần đăng digest kế tiếp có ảnh quảng
