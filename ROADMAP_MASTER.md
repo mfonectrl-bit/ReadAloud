@@ -1,16 +1,5 @@
 # ROADMAP MASTER — News Voice Bot
 
-## Rà soát 2026-09-15 (v0.7.8 — fix traceback thô "Task exception was never retrieved")
-
-- [ ] 🔴 Deploy v0.7.8, xác nhận không còn thấy traceback thô "Task
-      exception was never retrieved" trong log Railway (lỗi TTS
-      fail/timeout thật vẫn hiện, chỉ gọn hơn qua log DEBUG).
-- [ ] ⚠️ `PROJECT_STATE.md`/`ROADMAP_MASTER.md` đang thiếu mục ghi cho
-      [0.7.6] (fix nhạc nền tự phát khi vắng người) và [0.7.7] (watchdog
-      RAM, đào bằng chứng OOM) — 2 bản này làm ở phiên khác, chỉ
-      CHANGELOG.md có ghi. Không thuộc phạm vi bản vá [0.7.8] nên chưa
-      đụng vào — nếu bro muốn đồng bộ lại đầy đủ, nói em bổ sung riêng.
-
 ## Rà soát 2026-09-15 (v0.7.5 — fix thiếu "..." khi cắt tiêu đề tin trong danh sách digest)
 
 - [ ] 🔴 Deploy v0.7.5, xác nhận lần đăng digest kế tiếp: tin bị cắt

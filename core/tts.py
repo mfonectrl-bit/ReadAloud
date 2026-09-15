@@ -36,7 +36,7 @@ import requests
 from google import genai
 from google.genai import types as genai_types
 
-from config import GEMINI_API_KEYS, TTS_MODEL, TTS_VOICE, TTS_MAX_CHARS_PER_CALL, TTS_LIVE_MODEL
+from config import GEMINI_API_KEYS, TTS_MODEL, TTS_VOICE, TTS_MAX_CHARS_PER_CALL, TTS_LIVE_MODEL, TTS_LIVE_MODELS
 from core.text_utils import chunk_text
 from logger import get_logger
 
@@ -126,6 +126,10 @@ class GeminiTTS:
         self.model = model or TTS_MODEL
         self.voice = voice or TTS_VOICE
         self.live_model = live_model or TTS_LIVE_MODEL
+        # Danh sách model Live luân phiên (xem config.TTS_LIVE_MODELS) — nếu
+        # caller truyền live_model tay (override), chỉ dùng đúng model đó,
+        # không luân phiên (giữ hành vi override rõ ràng, không bất ngờ).
+        self.live_models = [live_model] if live_model else list(TTS_LIVE_MODELS)
         self._key_pool = _KeyPool(self.api_keys)
 
     def _call_sync(self, text: str, voice: str) -> bytes:
@@ -188,7 +192,14 @@ class GeminiTTS:
 
         accent: chèn style instruction vào ĐẦU đoạn text (giống synthesize()
         REST cũ) — mỗi đoạn 1 kết nối độc lập nên vẫn phải lặp lại
-        instruction ở từng đoạn để giữ accent nhất quán."""
+        instruction ở từng đoạn để giữ accent nhất quán.
+
+        Luân phiên model: mỗi lần thử (mỗi key) sẽ round-robin qua
+        self.live_models (xem config.TTS_LIVE_MODELS, mặc định 2 model:
+        gemini-3.1-flash-live-preview + gemini-2.5-flash-native-audio-
+        preview-12-2025) — né trường hợp 1 model bị Google rate-limit/
+        nghẽn làm mất trắng toàn bộ đoạn (bug 15/09/2026: chỉ có 1 model
+        3.1, fail liên tục không còn model nào khác để thử)."""
         text_chunk = _apply_accent(text_chunk, accent)
         voice = voice or self.voice
         # Ép Live model đọc NGUYÊN VĂN — không tóm tắt, không hỏi lại.
@@ -200,8 +211,16 @@ class GeminiTTS:
             f"{text_chunk}"
         )
         last_err = None
-        for _ in range(len(self.api_keys)):
+        n_models = len(self.live_models)
+        for attempt in range(len(self.api_keys)):
             key = self._key_pool.acquire()
+            # Luân phiên (round-robin) model Live theo từng lần thử — mục
+            # đích: khi 1 model bị Google rate-limit/nghẽn (vd bug "chỉ
+            # chạy 3.1 fail liên tục" 15/09/2026), các lần thử kế tiếp vẫn
+            # có cơ hội rơi vào model khác thay vì lặp lại đúng 1 model cho
+            # tới khi hết key/hết timeout.
+            live_model = self.live_models[attempt % n_models]
+            log.info(f"[TTS/Live] Thử model={live_model} key ...{key[-4:]} (lần {attempt + 1}/{len(self.api_keys)}).")
             try:
                 client = genai.Client(api_key=key)
                 live_config = genai_types.LiveConnectConfig(
@@ -223,7 +242,7 @@ class GeminiTTS:
                         )]
                     ),
                 )
-                async with client.aio.live.connect(model=self.live_model, config=live_config) as session:
+                async with client.aio.live.connect(model=live_model, config=live_config) as session:
                     await session.send_client_content(
                         turns=genai_types.Content(role="user", parts=[genai_types.Part(text=read_prompt)]),
                         turn_complete=True,
@@ -243,14 +262,14 @@ class GeminiTTS:
                 if pcm_parts:
                     return b"".join(pcm_parts)
                 last_err = TTSError("Live API trả về audio rỗng.")
-                log.warning(f"[TTS/Live] Audio rỗng (key ...{key[-4:]}), thử key khác.")
+                log.warning(f"[TTS/Live] Audio rỗng (model={live_model}, key ...{key[-4:]}), thử tiếp.")
             except Exception as e:
                 last_err = e
-                log.warning(f"[TTS/Live] Lỗi (key ...{key[-4:]}): {type(e).__name__}: {e}")
+                log.warning(f"[TTS/Live] Lỗi (model={live_model}, key ...{key[-4:]}): {type(e).__name__}: {e}")
                 continue
             finally:
                 self._key_pool.release(key)
-        raise TTSError(f"Tất cả {len(self.api_keys)} key đều fail (Live API). Lỗi cuối: {last_err}")
+        raise TTSError(f"Tất cả {len(self.api_keys)} key đều fail (Live API, models={self.live_models}). Lỗi cuối: {last_err}")
 
     async def synthesize_chunk(self, text_chunk: str, voice: str = "", accent: str = "") -> bytes:
         """REST generateContent cho ĐÚNG 1 đoạn (đã chia sẵn) — dùng cho
