@@ -166,6 +166,130 @@ async def _container_cpu_watchdog() -> None:
             prev_throttled = throttled
 
 
+# [v0.7.7] Watchdog RAM — bro báo OOM thật (Railway báo "Out of memory",
+# xem CHANGELOG [0.7.7]), nhưng log hiện tại chỉ có hoạt động, KHÔNG có số
+# liệu bộ nhớ nào để chỉ đúng thủ phạm. Watchdog này CHỈ LOG — không đổi
+# hành vi/không tự action gì — để lần OOM tiếp theo có đủ căn cứ (RSS tăng
+# dần theo thời điểm nào, trùng hoạt động gì) trước khi fix đúng chỗ.
+MEMORY_CHECK_INTERVAL_S = 10.0
+MEMORY_LOG_DELTA_MB = float(os.environ.get("MEMORY_LOG_DELTA_MB", "20"))
+MEMORY_WARN_THRESHOLDS_PCT = (70, 85, 95)
+# Tắt mặc định — tracemalloc có overhead CPU thật (app đã bị Railway
+# throttle CPU sẵn, xem [ContainerCPU] phía trên), chỉ bật khi bro chủ
+# động cần đào sâu thêm 1 đợt để bắt đúng dòng code gây leak.
+MEMORY_ENABLE_TRACEMALLOC = os.environ.get("MEMORY_ENABLE_TRACEMALLOC", "0") == "1"
+MEMORY_TRACE_TOP_N = int(os.environ.get("MEMORY_TRACE_TOP_N", "10"))
+
+
+def _read_process_rss_bytes() -> Optional[int]:
+    """Đọc VmRSS (bộ nhớ vật lý thật tiến trình Python này đang giữ) từ
+    /proc/self/status — không cần thư viện ngoài (psutil)."""
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) * 1024  # kB -> bytes
+    except Exception:
+        return None
+    return None
+
+
+def _read_cgroup_memory_usage_bytes() -> Optional[int]:
+    """Bộ nhớ TOÀN container (mọi tiến trình trong cgroup này cộng lại) —
+    đây là con số Railway/kernel dùng để quyết định OOM-kill, sát hơn
+    VmRSS của riêng tiến trình Python nếu có tiến trình con (ffmpeg...)."""
+    for path in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+        try:
+            with open(path) as f:
+                return int(f.read().strip())
+        except Exception:
+            continue
+    return None
+
+
+def _read_cgroup_memory_limit_bytes() -> Optional[int]:
+    """Giới hạn RAM cgroup được cấp (Railway set qua container spec).
+    cgroup v1 khi KHÔNG giới hạn trả về 1 số cực lớn (gần 2^63) — bỏ qua
+    giá trị vô nghĩa đó để không tính % sai."""
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            with open(path) as f:
+                raw = f.read().strip()
+            if raw == "max":
+                continue
+            val = int(raw)
+            if 0 < val < (1 << 62):
+                return val
+        except Exception:
+            continue
+    return None
+
+
+async def _container_memory_watchdog() -> None:
+    """[v0.7.7] Mỗi MEMORY_CHECK_INTERVAL_S giây: log RSS tiến trình + RAM
+    toàn cgroup (nếu đọc được), CHỈ khi thay đổi >= MEMORY_LOG_DELTA_MB so
+    với lần log gần nhất (tránh spam log mỗi 10s suốt nhiều giờ). Khi %
+    dùng so với giới hạn cgroup vượt qua các mốc MEMORY_WARN_THRESHOLDS_PCT
+    lần đầu tiên (có hysteresis 10% để không cảnh báo lặp lại ngay khi dao
+    động quanh mốc) → log WARNING riêng, kèm dump top allocation qua
+    tracemalloc NẾU MEMORY_ENABLE_TRACEMALLOC=1 (mặc định tắt, xem hằng số
+    phía trên). Không đổi bất kỳ hành vi audio/voice/redis nào."""
+    if MEMORY_ENABLE_TRACEMALLOC:
+        import tracemalloc
+        tracemalloc.start()
+        log.info("[ContainerMemory] tracemalloc đã bật (MEMORY_ENABLE_TRACEMALLOC=1) "
+                 "— sẽ dump top allocation khi RAM vượt ngưỡng cảnh báo.")
+
+    limit = _read_cgroup_memory_limit_bytes()
+    if limit is None:
+        log.warning("[ContainerMemory] Không đọc được giới hạn RAM cgroup — "
+                    "watchdog vẫn chạy, chỉ log RSS tuyệt đối, không tính % được.")
+
+    triggered_marks: set = set()
+    last_logged_bytes = 0
+
+    while True:
+        await asyncio.sleep(MEMORY_CHECK_INTERVAL_S)
+
+        rss = _read_process_rss_bytes()
+        cgroup_usage = _read_cgroup_memory_usage_bytes()
+        effective = cgroup_usage if cgroup_usage is not None else rss
+        if effective is None:
+            continue
+
+        pct = (effective / limit * 100.0) if limit else None
+
+        if abs(effective - last_logged_bytes) >= MEMORY_LOG_DELTA_MB * 1024 * 1024:
+            parts = [f"RSS process={rss / 1024 / 1024:.0f}MB" if rss is not None else "RSS=?"]
+            if cgroup_usage is not None:
+                parts.append(f"cgroup usage={cgroup_usage / 1024 / 1024:.0f}MB")
+            if pct is not None:
+                parts.append(f"{pct:.0f}% giới hạn ({limit / 1024 / 1024:.0f}MB)")
+            log.info("[ContainerMemory] " + ", ".join(parts))
+            last_logged_bytes = effective
+
+        if pct is not None:
+            for mark in MEMORY_WARN_THRESHOLDS_PCT:
+                if pct >= mark and mark not in triggered_marks:
+                    triggered_marks.add(mark)
+                    log.warning(
+                        f"[ContainerMemory] Đã vượt {mark}% giới hạn RAM cgroup "
+                        f"({effective / 1024 / 1024:.0f}MB/{limit / 1024 / 1024:.0f}MB) "
+                        f"— nguy cơ OOM cao nếu tiếp tục tăng."
+                    )
+                    if MEMORY_ENABLE_TRACEMALLOC:
+                        import tracemalloc
+                        snapshot = tracemalloc.take_snapshot()
+                        top = snapshot.statistics("lineno")[:MEMORY_TRACE_TOP_N]
+                        lines = "\n".join(f"  #{i + 1} {stat}" for i, stat in enumerate(top))
+                        log.warning(
+                            f"[ContainerMemory] Top {MEMORY_TRACE_TOP_N} allocation "
+                            f"tại thời điểm vượt {mark}%:\n{lines}"
+                        )
+                elif pct < mark - 10 and mark in triggered_marks:
+                    triggered_marks.discard(mark)
+
+
 def _custom_asyncio_exception_handler(loop, context):
     """Bỏ qua các log rác Cảnh báo từ asyncio do Telethon/PyTgCalls tạo ra khi ngắt kết nối."""
     msg = context.get("message", "")
@@ -274,6 +398,8 @@ async def async_main() -> None:
     lag_watchdog_task = asyncio.create_task(_event_loop_lag_watchdog())
     # [v0.6.12] Watchdog CPU tổng container — xem docstring _container_cpu_watchdog().
     cpu_watchdog_task = asyncio.create_task(_container_cpu_watchdog())
+    # [v0.7.7] Watchdog RAM — xem docstring _container_memory_watchdog().
+    memory_watchdog_task = asyncio.create_task(_container_memory_watchdog())
 
     # Đợi instance cũ chết hẳn (Railway gửi SIGTERM rồi mới start container mới;
     # nếu connect quá sớm → 2 IP cùng session → AuthKeyDuplicated).

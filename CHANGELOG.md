@@ -2,6 +2,110 @@
 
 ---
 
+## [0.7.7] — 2026-09-15 — Thêm watchdog RAM (CHỈ để đào bằng chứng OOM, chưa fix)
+
+### Bối cảnh
+Bro báo Railway báo "Out of memory" thật (dashboard xác nhận, kèm log
+Railway ~9 tiếng hoạt động trước khi restart). Đã đối chiếu kỹ log hoạt
+động gửi kèm — nghi vấn đầu tiên (buffer ghép PCM ở `news_digest.py`
+dùng `combined += chime + seg` lặp nhiều lần) đã bị LOẠI TRỪ bằng test
+thực nghiệm riêng (mô phỏng 15 chu kỳ digest liên tiếp — RSS tăng 2 chu
+kỳ đầu rồi giữ phẳng, không tăng dần theo thời gian như log thật cho
+thấy). Log hoạt động hiện tại KHÔNG có số liệu RAM nào để chỉ đúng thủ
+phạm thật — cần thêm quan sát trước khi fix, tránh sửa sai chỗ.
+
+### Đã thêm — CHỈ log, không đổi hành vi
+`main.py`:
+- `_container_memory_watchdog()` (mới, chạy song song watchdog CPU
+  `[ContainerCPU]` sẵn có từ [0.6.12]): mỗi 10s đọc VmRSS tiến trình
+  (`/proc/self/status`) + RAM toàn cgroup (`/sys/fs/cgroup/memory.current`
+  hoặc v1 `memory.usage_in_bytes`) + giới hạn cgroup (`memory.max`/
+  `memory.limit_in_bytes`).
+  - Log `[ContainerMemory]` mức INFO mỗi khi RAM đổi ≥20MB so với lần
+    log gần nhất (env `MEMORY_LOG_DELTA_MB`, tránh spam log 10s/lần suốt
+    nhiều giờ).
+  - Log WARNING riêng khi vượt các mốc 70/85/95% giới hạn cgroup (có
+    hysteresis 10% tránh cảnh báo lặp khi dao động quanh mốc).
+  - Tuỳ chọn `MEMORY_ENABLE_TRACEMALLOC=1` (mặc định TẮT vì tracemalloc
+    có overhead CPU thật, app vốn đã bị Railway throttle CPU sẵn — xem
+    `[ContainerCPU]`): khi bật, mỗi lần vượt mốc % sẽ dump top 10
+    allocation qua `tracemalloc` — chỉ bật tạm thời khi cần đào sâu 1
+    đợt cụ thể.
+  - Không đọc được cgroup (môi trường không hỗ trợ) → chỉ log RSS tuyệt
+    đối, không tính %, không crash.
+
+### Đã verify
+- `python3 -m py_compile main.py core/news_engine.py` — PASS.
+- Chạy thử độc lập watchdog (mock môi trường không có cgroup) — không
+  exception, tự fallback đúng như thiết kế.
+- Chạy thử độc lập watchdog với cgroup giả lập (limit 100MB, usage 76MB)
+  — log đúng cả dòng INFO định kỳ lẫn WARNING vượt mốc 70%.
+- Diff toàn bộ project (đối chiếu đúng bản zip Railway đang chạy thật,
+  không phải bản cũ): chỉ `main.py` (thêm watchdog RAM) + `core/news_engine.py`
+  (xem [0.7.6]) — không đụng gì tới `news_digest.py`, `_call_health_poll_loop`
+  ([0.7.3]) hay bất kỳ logic audio/voice/redis nào khác.
+- 🔴 CHƯA có dữ liệu RAM thật từ Railway — cần bro deploy bản này, chạy
+  tới khi có dấu hiệu RAM cao (hoặc OOM lần nữa) rồi gửi lại log —
+  lúc đó mới đủ căn cứ định vị đúng module gây leak để fix chuẩn xác.
+
+---
+
+## [0.7.6] — 2026-09-14 — Fix: vắng người nghe vẫn tự phát nhạc nền đều đều
+
+### Bro báo lỗi (kèm log Railway thật)
+Thiết kế đúng ra là: không ai nghe "Phát trực tiếp" (không tính userbot)
+→ tự pause TOÀN BỘ (đọc tin lẫn nhạc nền). Log thật cho thấy tin mới bị
+bỏ đúng như thiết kế (`Bỏ qua tin mới ... đã tự pause vì vắng người`),
+nhưng nhạc nền vẫn tiếp tục convert file + phát đều — cứ hết bài nhạc
+này là tự chuyển sang bài nhạc kế, dù không có ai nghe (`tg_35` →
+`tg_34` → `tg_33` → `tg_32`, mỗi lần cách nhau đúng bằng độ dài 1 bài).
+
+### Nguyên nhân (đã verify bằng đọc code, đối chiếu từng dòng log)
+`core/news_engine.py::_on_stream_end_locked()` — hàm xử lý mỗi khi 1
+bài/nhạc phát hết (`on_stream_end`) — chỉ check `state.get_playback()`
+(flag admin bấm `/play` `/stop`), **không hề check `self._idle`** (flag
+tự-pause khi vắng người, set ở `_enter_idle()`). Vì 2 flag này độc lập
+nhau, lúc vắng người `state.get_playback()` vẫn = `"playing"` → hàm vẫn
+chạy tiếp, gọi `_play_background_music()` → `voice.play_file()` →
+`self._app.play(...)` tạo STREAM MỚI, đè lên `voice.pause()` đã gọi
+trước đó ở `_enter_idle()`. Kết quả: nhạc nền coi như miễn nhiễm với cơ
+chế tự-pause.
+
+### Đã sửa
+`core/news_engine.py`:
+- `_on_stream_end_locked()`: thêm check `if self._idle: return` ngay từ
+  đầu — không đọc tiếp/không chuyển bài kế/không phát nhạc nền khi đang
+  idle. Set cờ mới `self._pending_advance_on_resume = True` để nhớ lại
+  việc bị bỏ qua.
+- `_resume_after_idle()`: nếu `_pending_advance_on_resume` đang bật
+  (nghĩa là bài/nhạc trước đã hết THẬT trong lúc idle, không còn gì để
+  `voice.resume()`) → chủ động gọi lại `_on_stream_end_locked()` để
+  chuyển bài kế, thay vì chỉ gọi `voice.resume()` (vốn sẽ không có tác
+  dụng gì vì stream cũ đã kết thúc).
+- Reset `_pending_advance_on_resume` ở `cmd_stop`/`_rejoin` (dừng hẳn/
+  rejoin — bản thật đã có thêm `_rejoin_lock` từ [0.7.3], patch áp đúng
+  vào bên trong khối `async with` đó) để tránh treo cờ sai qua phiên
+  phát tiếp theo.
+- Không đổi logic nào khác (kể cả `_call_health_poll_loop` [0.7.3] hay
+  digest [0.7.0]-[0.7.5]) — chỉ đúng 1 file, đúng phạm vi bug đã báo.
+
+### Đã verify
+- `python3 -m py_compile core/news_engine.py` — PASS, không lỗi syntax.
+- Diff toàn bộ project trước/sau (trên đúng bản zip Railway đang chạy
+  thật): chỉ `core/news_engine.py` thay đổi, không file nào khác bị đụng.
+- Đọc lại toàn bộ luồng idle→resume bằng tay để đối chiếu 2 case:
+  - Native pause đang giữa chừng 1 đoạn (chưa hết bài) → không bị ảnh
+    hưởng bởi fix này, `voice.resume()` vẫn hoạt động như cũ.
+  - Bài/nhạc hết thật trong lúc idle (đúng bug bro báo) → giờ dừng hẳn,
+    không convert/không phát gì thêm; khi có người vào lại, tự chuyển
+    bài kế đúng qua nhánh `pending_advance` mới thêm.
+- 🔴 CHƯA test thật trên Railway — cần bro deploy, để im voice chat
+  không ai nghe qua ít nhất 1-2 bài nhạc, xác nhận log KHÔNG còn thấy
+  `convert_file`/`Đang phát file nhạc nền` lặp lại trong lúc vắng người,
+  và khi có người vào lại thì tự phát tiếp bình thường.
+
+---
+
 ## [0.7.5] — 2026-09-15 — Fix thiếu "..." khi cắt tiêu đề tin trong danh sách kèm bản audio tổng hợp
 
 ### Bug report (từ bro, kèm ảnh chụp thật)
