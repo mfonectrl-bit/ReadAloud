@@ -212,8 +212,34 @@ class NewsEngine:
             self._prefetch_task = asyncio.create_task(
                 self._synth_and_convert(next_text, self._chunk_voice, self._chunk_accent, self._chunk_speed)
             )
+            # [v0.7.8] Xem docstring _on_prefetch_task_done() — đọc trước
+            # exception (nếu có) ngay khi task xong, để asyncio KHÔNG BAO
+            # GIỜ in traceback thô "Task exception was never retrieved"
+            # (dễ hiểu lầm là lỗi hệ thống) trong trường hợp task fail
+            # NHƯNG bị huỷ/bỏ qua (VD bro bấm /skip đúng lúc) trước khi
+            # _on_stream_end_locked() kịp `await task` để xử lý bình
+            # thường như hiện tại.
+            self._prefetch_task.add_done_callback(self._on_prefetch_task_done)
         else:
             self._prefetch_task = None
+
+    def _on_prefetch_task_done(self, task: "asyncio.Task") -> None:
+        """[v0.7.8] Đọc kết quả/exception của task prefetch ngay khi xong,
+        chỉ để tránh traceback thô "Task exception was never retrieved"
+        khi task bị bỏ qua không dùng tới. KHÔNG thay đổi hành vi xử lý
+        thật — `_on_stream_end_locked()` sau đó vẫn `await task` bình
+        thường (đọc `.exception()` ở đây không "tiêu" mất kết quả, task
+        đã hoàn thành thì `await` lại vẫn trả đúng y kết quả/raise đúng y
+        exception cũ). Chỉ log DEBUG mờ ở đây — log chi tiết + notify bro
+        vẫn do nơi thực sự tiêu thụ kết quả đảm nhiệm như cũ, tránh lặp
+        2 dòng log cho cùng 1 lỗi."""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            log.debug(f"[{self.channel_id}] [prefetch] Task prefetch nền lỗi "
+                      f"(đã đọc để tránh traceback thô, xử lý thật ở nơi "
+                      f"tiêu thụ kết quả nếu còn cần dùng tới): {exc}")
 
     async def _synth_and_convert(self, text_chunk: str, voice: str, accent: str, speed: float) -> bytes:
         try:

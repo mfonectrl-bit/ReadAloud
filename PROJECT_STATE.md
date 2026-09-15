@@ -1,7 +1,30 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-15
-**Current version:** v0.7.5 — Bro báo (kèm ảnh thật): danh sách 20 tin
+**Current version:** v0.7.8 — Bro hỏi lại về traceback thô "Task
+exception was never retrieved" trong log (TTSError do REST+Live TTS
+đều timeout). Xác nhận: lỗi TTS là thật (không phải noise hệ thống),
+nhưng traceback thô là do task prefetch nền (`_kick_off_prefetch()`)
+fail rồi bị huỷ/bỏ qua trước khi được `await` tiêu thụ — exception
+không ai đọc tới, asyncio tự in traceback lúc GC. File lọc log
+`main.py` có sẵn KHÔNG áp dụng cho lỗi này (chỉ lọc 2 pattern
+Telethon/pytgcalls disconnect noise khác). Đã sửa: thêm done-callback
+`_on_prefetch_task_done()` tự đọc exception ngay khi task xong, chỉ log
+DEBUG gọn, không đổi đường tiêu thụ bình thường. Verify bằng test mock
+dùng `loop.set_exception_handler` thật + sanity-check ngược trên bản
+chưa fix (xác nhận test bắt đúng bug) — PASS. 🔴 *Lưu ý riêng:* zip lần
+này DZosh gửi làm base MỚI đã có sẵn [0.7.6] (fix nhạc nền tự phát khi
+vắng người) và [0.7.7] (watchdog RAM, MỚI CHỈ đào bằng chứng OOM, CHƯA
+fix — xem CHANGELOG [0.7.7], làm ở phiên khác không phải phiên này) —
+`PROJECT_STATE.md`/`ROADMAP_MASTER.md` 2 file này trước đó KHÔNG được
+cập nhật theo kịp CHANGELOG cho [0.7.6]/[0.7.7] (chỉ CHANGELOG.md có),
+ngoài phạm vi sửa của bản vá này nên giữ nguyên, chỉ nối thêm [0.7.8]
+lên trên. Chỉ sửa 1 file `core/news_engine.py`. 🔴 Cần bro xác nhận hết
+traceback thô trên Railway. Xem CHANGELOG [0.7.8].
+
+---
+
+**Trước đó (v0.7.5, xem CHANGELOG cho [0.7.6]-[0.7.7] chưa được ghi lại ở đây):** — Bro báo (kèm ảnh thật): danh sách 20 tin
 kèm bản audio tổng hợp bị cắt ~60 ký tự nhưng KHÔNG có "..." báo hiệu —
 câu cụt trơ, thiếu code nối dấu ba chấm ngay từ đầu (không phải hồi
 quy). Đã sửa `_build_list_message()`: chỉ nối "..." khi câu gốc THẬT
