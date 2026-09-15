@@ -91,25 +91,6 @@ TTS_VOICE       = _env("TTS_VOICE", "Kore")
 # Live KHÔNG bị giới hạn RPD như model REST (rate-limited 3 request/phút),
 # lợi ích thực tế lớn hơn cả phần giảm delay.
 TTS_LIVE_MODEL  = _env("TTS_LIVE_MODEL", "gemini-3.1-flash-live-preview")
-# Danh sách model Live để LUÂN PHIÊN (round-robin) khi 1 model bị rate-limit/
-# nghẽn (xem bug "rate limit khủng, chỉ chạy 3.1 fail liên tục" 15/09/2026):
-# trước đây chỉ có đúng 1 model Live (TTS_LIVE_MODEL) nên khi model đó bị
-# Google giới hạn/nghẽn là mất trắng, không còn model Live nào khác để thử.
-# Phân tách bởi dấu phẩy, ưu tiên theo thứ tự liệt kê nhưng sẽ xoay vòng
-# đều (interleave) qua từng lần thử key — xem core/tts.py::_KeyPool /
-# _LIVE_MODELS_LIST. Nếu không set, tự fallback về đúng 1 phần tử
-# TTS_LIVE_MODEL (giữ hành vi cũ, không breaking change).
-# Model "gemini-2.5-flash-native-audio-preview-12-2025" là model Live 2.5
-# đang hoạt động hiện tại trên Gemini Developer API (model cũ tên
-# "gemini-2.5-flash-live-preview" đã bị Google shutdown ngày 9/12/2025).
-_raw_live_models = _env("TTS_LIVE_MODELS")
-if _raw_live_models:
-    TTS_LIVE_MODELS = [m.strip() for m in _raw_live_models.split(",") if m.strip()]
-else:
-    TTS_LIVE_MODELS = [
-        TTS_LIVE_MODEL,
-        "gemini-2.5-flash-native-audio-preview-12-2025",
-    ]
 TTS_SAMPLE_RATE = _env_int("TTS_SAMPLE_RATE", 24000)   # Gemini TTS trả PCM 24kHz mono s16le
 
 # Giới hạn ký tự / lần gọi TTS — bài dài phải chia đoạn (xem core/tts.py).
