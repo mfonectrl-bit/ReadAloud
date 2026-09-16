@@ -2,6 +2,19 @@
 
 ---
 
+## [0.9.12] — 2026-09-16 — Hết bài nhạc → luôn pick bài kế (không loop 1 file)
+
+### Bug
+Nhạc hết lúc chờ TTS gọi `force_new=False` → log mãi
+"Phát tiếp bài nhạc hiện tại: tg_50_converted.wav".
+
+### Đã sửa
+`_on_stream_end_locked` khi `_advancing` + hết nhạc: `force_new=True`
+(download/pick bài kế). `force_new=False` chỉ còn sau chime (tiếp cùng bài
+đang dở, chưa hết).
+
+---
+
 ## [v0.9.11] — 2026-09-16 — Lock key đang busy (giảm 409 Conflict)
 
 ### Yêu cầu

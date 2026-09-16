@@ -715,14 +715,14 @@ class NewsEngine:
 
     async def _on_stream_end_locked(self) -> None:
         if self._advancing:
-            # [v0.9.9] Đang chờ TTS (advancing) mà nhạc nền hết bài →
-            # phát lại cùng bài, tránh im lặng kéo dài.
+            # [v0.9.12] Hết bài (kể cả lúc chờ TTS) → pick/download bài KẾ,
+            # không loop cùng 1 file (trước force_new=False → mãi tg_50).
             if self._playing_music:
-                log.info(f"[{self.channel_id}] Nhạc hết trong lúc chờ TTS — phát lại cùng bài.")
+                log.info(f"[{self.channel_id}] Nhạc hết trong lúc chờ TTS — chuyển bài kế.")
                 try:
-                    await self._play_background_music(force_new=False)
+                    await self._play_background_music(force_new=True)
                 except Exception as e:
-                    log.warning(f"[{self.channel_id}] Không phát lại nhạc lúc chờ TTS: {e}")
+                    log.warning(f"[{self.channel_id}] Không phát bài kế lúc chờ TTS: {e}")
             return
 
         # [Fix vắng-người-vẫn-phát-nhạc, 0.7.6] Trước đây chỉ check
