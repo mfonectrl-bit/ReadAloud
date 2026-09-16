@@ -2,6 +2,27 @@
 
 ---
 
+## [0.9.5] — 2026-09-16 — Fix AI đọc instruction accent + ba lăng nhăng (digest/live)
+
+### Bug
+Digest (và Live): AI đọc thành tiếng câu kiểu
+"Speak with a Northern Vietnamese accent..." và nói thêm ngoài bản tin.
+
+### Nguyên nhân
+`_apply_accent()` ghép instruction tiếng Anh vào **text gửi TTS**.
+Model TTS đọc nguyên text → đọc luôn instruction.
+
+### Đã sửa (`core/tts.py`)
+- Accent chuyển vào **system_instruction** (Live only).
+- REST: gửi **nguyên văn bản tin**, không ghép accent text.
+- User message = chỉ nội dung tin (`_READ_PROMPT_TEMPLATE = "{text}"`).
+- System instruction siết: chỉ đọc user text, không comment/dịch/chào hỏi.
+
+### Verify
+ast.parse PASS; không còn `text_with_accent` / ghép prefix vào text.
+
+---
+
 ## [0.9.4] — 2026-09-16 — Parallel TTS (live + digest) + siết prompt đọc đủ "Global News Hubs"
 
 ### Yêu cầu

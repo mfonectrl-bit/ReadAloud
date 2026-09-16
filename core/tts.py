@@ -71,34 +71,42 @@ _BACKOFF_MIN, _BACKOFF_MAX = 0.3, 1.5
 
 _GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
-_ACCENT_INSTRUCTIONS = {
+# Accent CHỈ đưa vào system_instruction (Live) — KHÔNG ghép vào text
+# gửi TTS. Ghép vào text khiến model đọc luôn câu "Speak with a ... accent".
+_ACCENT_SYSTEM = {
     "Northern": "Speak with a Northern Vietnamese accent (giọng miền Bắc chuẩn). ",
     "Southern": "Speak with a Southern Vietnamese accent (giọng miền Nam chuẩn). ",
 }
 
-_READ_PROMPT_TEMPLATE = (
-    "Read the following text aloud exactly, word for word, from the first "
-    "word to the last word. "
-    "Do not summarize, do not comment, do not ask questions, "
-    "do not add any extra words, and do not skip any part of the text — "
-    "including channel names, signatures, and footers such as "
-    "'Global News Hubs'. Only speak the text:\n\n{text}"
-)
+# User message chỉ chứa NGUYÊN VĂN bản tin — không instruction tiếng Anh.
+# Instruction nằm hết ở system_instruction.
+_READ_PROMPT_TEMPLATE = "{text}"
 
-_LIVE_SYSTEM_INSTRUCTION = (
-    "You are a pure text-to-speech engine. "
-    "Read the given text aloud exactly, word for word, from start to end. "
-    "Never summarize, paraphrase, ask questions, or add commentary. "
-    "Never skip the ending — always read channel names, signatures, and "
+_LIVE_SYSTEM_INSTRUCTION_BASE = (
+    "You are a pure text-to-speech engine for Vietnamese news. "
+    "Your ONLY output is spoken audio of the user text. "
+    "Read the user text aloud exactly, word for word, from the first word "
+    "to the last word. "
+    "Do NOT summarize, paraphrase, translate, comment, greet, ask questions, "
+    "or add any extra words. "
+    "Do NOT speak any system or style instructions — only the user text. "
+    "Never skip the ending: always read channel names, signatures, and "
     "footers such as 'Global News Hubs' in full. "
     "Skip version tags like GM3.1: GM2.5: GM3.5: — do not read them. "
     "If you see a URL or link, say only: Xem link ở bản tin."
 )
 
 
+def _live_system_instruction(accent: str = "") -> str:
+    """System instruction Live = base + accent (accent không nằm trong text)."""
+    accent_part = _ACCENT_SYSTEM.get(accent, "")
+    return accent_part + _LIVE_SYSTEM_INSTRUCTION_BASE if accent_part else _LIVE_SYSTEM_INSTRUCTION_BASE
+
+
 def _apply_accent(text: str, accent: str) -> str:
-    prefix = _ACCENT_INSTRUCTIONS.get(accent, "")
-    return prefix + text if prefix else text
+    """[v0.9.5] DEPRECATED no-op — giữ signature để không vỡ import cũ.
+    Accent không còn ghép vào text (tránh model đọc instruction)."""
+    return text
 
 
 class TTSError(Exception):
@@ -152,7 +160,8 @@ class GeminiTTS:
         return await loop.run_in_executor(None, fn)
 
     async def _call_live(self, text: str, voice: str, accent: str, model: str, key: str) -> bytes:
-        text = _apply_accent(text, accent)
+        # [v0.9.5] Text = NGUYÊN VĂN bản tin. Accent + anti-babble nằm
+        # trong system_instruction — không ghép vào text (tránh đọc instruction).
         read_prompt = _READ_PROMPT_TEMPLATE.format(text=text)
         client = genai.Client(api_key=key)
         live_config = genai_types.LiveConnectConfig(
@@ -163,7 +172,7 @@ class GeminiTTS:
                 )
             ),
             system_instruction=genai_types.Content(
-                parts=[genai_types.Part(text=_LIVE_SYSTEM_INSTRUCTION)]
+                parts=[genai_types.Part(text=_live_system_instruction(accent))]
             ),
         )
         async with client.aio.live.connect(model=model, config=live_config) as session:
@@ -236,9 +245,10 @@ class GeminiTTS:
                         timeout=per_attempt_timeout,
                     )
                 else:
-                    text_with_accent = _apply_accent(text_chunk, accent)
+                    # [v0.9.5] REST TTS đọc NGUYÊN text — không ghép instruction
+                    # accent (model sẽ đọc thành tiếng). Accent chỉ áp qua voice.
                     pcm = await asyncio.wait_for(
-                        self._call_rest(text_with_accent, voice, model, key),
+                        self._call_rest(text_chunk, voice, model, key),
                         timeout=per_attempt_timeout,
                     )
                 await self._pool.record_success(model, ki)
