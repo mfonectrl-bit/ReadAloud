@@ -2,6 +2,74 @@
 
 ---
 
+## [0.9.1] — 2026-09-16 — Sweep không chạm nổi model kế khi 1 model outage diện rộng + bỏ hẳn fallback gTTS (giọng nghe không nổi)
+
+### Bug report (từ bro, log Railway thật sau khi deploy [0.9.0])
+Nghe thử: chime báo tin tới nhưng đợi khá lâu mới ra giọng — hoá ra là
+giọng gTTS, không phải Gemini TTS. Bro nghi thứ tự sweep (REST hết key
+mới sang model kế) chưa chạy đúng.
+
+### Nguyên nhân — xác nhận từ log, không đoán
+Log (`1789537108015_logs_...log`) cho thấy đúng như bro nghi: 9-10 lần
+thử liên tiếp, **100% đều là `gemini-2.5-flash-preview-tts`** (REST-1),
+chưa từng chạm `gemini-3.1-flash-tts-preview` (REST-2) hay 2 model Live,
+trước khi "Hết ngân sách 65s" → rơi gTTS. Nhưng thứ tự sweep [0.9.0] tự
+nó KHÔNG sai — `pick_slot()` đúng như thiết kế: chỉ chuyển model kế khi
+TOÀN BỘ key của model hiện tại bị block. Vấn đề là con số không khớp thực
+tế: model REST-1 bị outage thật (mọi key đều timeout 8s), mà pool có 76
+key → vét hết 1 model cần 76×8s ≈ 608s, trong khi `GEMINI_POOL_BUDGET`
+chỉ 65s. Kết quả: sweep về mặt lý thuyết đúng thứ tự, nhưng về mặt thời
+gian KHÔNG BAO GIỜ đủ ngân sách để chạm tới model kế khi model đầu bị
+outage diện rộng — luôn rơi thẳng gTTS sau ~9 lần thử.
+
+### Đã sửa
+
+**`core/gemini_pool.py`**
+- Thêm `MAX_CONSECUTIVE_FAIL_PER_MODEL = 20` (bro chọn, N=3 ban đầu đề
+  xuất bị bro từ chối vì "bỏ cuộc sớm quá") — đếm dồn số lần fail LIÊN
+  TIẾP trên 1 model (cộng dồn qua các key khác nhau, không phân biệt
+  rate-limit/lỗi khác). Chạm ngưỡng → block TOÀN BỘ model đó (mọi key,
+  `RETRY_AFTER_ERROR`=60s) để sweep rớt xuống model kế trong thời gian
+  hợp lý, thay vì phải vét cạn 76 key mới chuyển. Reset về 0 mỗi khi
+  model có lại 1 lần thành công (`record_success()`).
+- Đổi thứ tự 2 model Live trong `TTS_PRIORITY` theo yêu cầu bro:
+  `gemini-3.1-flash-live-preview` (Live-1) thử trước
+  `gemini-2.5-flash-native-audio-preview-12-2025` (Live-2) — trước đây
+  ngược lại. 2 model REST không đổi thứ tự.
+
+**`core/tts.py`** — bỏ hẳn fallback gTTS (bro: "giọng đọc của nó không
+thể nghe nổi"):
+- Xoá `_call_gtts_sync()`, `_call_gtts()`, `_decode_mp3_to_pcm()`,
+  constant `_GTTS_LANG`, import `gtts`.
+- `synthesize()`: khi pool cạn slot (cả 4 model) → raise thẳng
+  `TTSError` thay vì gọi gTTS. Đã kiểm tra `news_engine.py`/
+  `news_digest.py`: cả 2 nơi gọi `synthesize()` đã bắt sẵn `TTSError`
+  (log lỗi + notify user + bỏ qua tin đó) — không cần sửa gì thêm ở 2
+  file này.
+- Cập nhật lại các log message/docstring còn nhắc "fallback gTTS" cho
+  khớp thực tế (cùng file đang sửa).
+
+**`requirements.txt`** — bỏ dòng `gTTS==2.5.3` + comment liên quan.
+
+### Đối chiếu scope
+Chỉ đụng đúng 3 file: `core/gemini_pool.py`, `core/tts.py`,
+`requirements.txt`. KHÔNG đổi `core/news_engine.py`/`core/news_digest.py`
+(logic bắt lỗi ở đó đã đúng sẵn) — 2 file này vẫn còn vài dòng comment cũ
+nhắc tới gTTS (giải thích outer timeout 110s), để nguyên vì ngoài scope
+yêu cầu, không ảnh hưởng hành vi chạy thật.
+
+### Verify
+`py_compile` PASS cả `core/gemini_pool.py` + `core/tts.py`. Grep xác
+nhận sạch mọi tham chiếu `gtts`/`gTTS` trong code Python (`requirements.txt`
+cũng đã bỏ). 🔴 Chưa test mạng Gemini thật — cần bro deploy Railway,
+nghe thử lúc model REST-1 die diện rộng, xem log
+`[GeminiPool] model=... fail 20 lần liên tiếp → block TOÀN BỘ model` xuất
+hiện và sweep có chạm được REST-2/Live trong 1 lần đọc tin hay không (vì
+không còn gTTS, nếu cả 4 model đều die thật thì tin đó sẽ bị bỏ qua hẳn —
+đúng thiết kế mới, cần bro xác nhận chấp nhận được).
+
+---
+
 ## [0.9.0] — 2026-09-16 — Fix round-robin TTS sai thứ tự (Live test trước REST) + fallback gTTS không bao giờ chạy khi cả pool treo
 
 ### Bug report (từ bro)

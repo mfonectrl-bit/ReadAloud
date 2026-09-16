@@ -1,5 +1,39 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-16 (v0.9.1 — sweep không chạm nổi model kế khi outage diện rộng + bỏ hẳn gTTS)
+
+- [x] Log Railway thật sau [0.9.0] xác nhận đúng nghi ngờ của bro: 9-10
+      lần thử liên tiếp 100% cùng 1 model (REST-1), chưa từng chạm
+      REST-2/Live trước khi rớt gTTS. Nguyên nhân: 76 key × 8s timeout
+      cần ~608s để vét cạn 1 model, vượt xa `GEMINI_POOL_BUDGET=65s`. Đã
+      thêm `MAX_CONSECUTIVE_FAIL_PER_MODEL=20` để sweep rớt model sớm
+      hơn khi có tín hiệu outage rõ ràng. Xem CHANGELOG [0.9.1].
+- [x] Đổi thứ tự 2 model Live: `gemini-3.1-flash-live-preview` trước
+      `gemini-2.5-flash-native-audio-preview-12-2025` (theo yêu cầu bro).
+- [x] Bỏ hẳn fallback gTTS — không còn "còn hơn im lặng", giờ nếu cả 4
+      model Gemini đều fail thì bỏ qua tin đó luôn (raise `TTSError`,
+      caller đã xử lý sẵn).
+- [ ] 🔴 QUAN TRỌNG — Deploy [0.9.1], nghe thử lúc 1 model REST đang die
+      diện rộng thật (không giả lập), xem log
+      `[GeminiPool] model=... fail 20 lần liên tiếp → block TOÀN BỘ
+      model` có xuất hiện và sweep có chạm tới model kế (REST-2 hoặc
+      Live) trong cùng 1 lần đọc tin hay không.
+- [ ] 🔴 Xác nhận trải nghiệm khi CẢ 4 model đều fail thật (outage cực
+      đoan, hiếm) — tin đó sẽ bị bỏ qua hoàn toàn (im lặng), không còn
+      gTTS chống lưng. Bro cần xác nhận đây là hành vi chấp nhận được
+      (đánh đổi với việc không muốn nghe giọng gTTS nữa).
+- [ ] Cân nhắc N=20 có phải số tối ưu không sau khi nghe thử thực tế —
+      hiện là ước lượng theo yêu cầu bro ("N=3 bỏ cuộc sớm quá"), có thể
+      cần chỉnh lại dựa trên log thật (VD nếu 20 lần fail vẫn mất quá
+      nhiều thời gian trước khi chuyển model, hoặc ngược lại 20 vẫn chưa
+      đủ tín hiệu để kết luận model die).
+- [ ] (Không bắt buộc, ngoài scope [0.9.1]) Comment cũ trong
+      `core/news_engine.py`/`core/news_digest.py` vẫn nhắc gTTS như lý do
+      outer timeout 110s — không ảnh hưởng hành vi chạy, chỉ là docs hơi
+      lỗi thời. Dọn khi nào bro tiện, không gấp.
+
+---
+
 ## Rà soát 2026-09-16 (v0.9.0 — fix round-robin sai thứ tự Live-trước-REST + fallback gTTS bị huỷ ngang)
 
 - [x] Đúng như dự đoán ở mục cuối phần [0.8.1] bên dưới ("nếu thấy pool

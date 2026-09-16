@@ -23,12 +23,12 @@ Luồng synthesize():
      trên key vừa dùng), rồi xin slot KHÁC ngay (không chờ thêm 5s nữa —
      chỉ chờ 5s cho LẦN ĐẦU tìm slot, các lần thử lại sau đó lấy ngay slot
      đang rảnh nếu có).
-  4. Nếu pool cạn slot (không model/key nào dùng được) → fallback cuối
-     cùng: gTTS (Google Translate TTS, free, không cần API key) — giọng
-     đọc khác hẳn giọng Gemini (Kore...) nhưng còn hơn im lặng.
+  4. Nếu pool cạn slot (không model/key nào dùng được) → raise TTSError,
+     KHÔNG còn fallback gTTS (bỏ ở [v0.9.1] theo yêu cầu bro — giọng gTTS
+     nghe không nổi). Caller (news_engine.py/news_digest.py) đã bắt sẵn
+     TTSError: log lỗi + notify user + bỏ qua tin đó, không cần sửa thêm.
 
-Output: luôn trả PCM s16le mono theo config.TTS_SAMPLE_RATE (kể cả nhánh
-gTTS — tự decode MP3→PCM bằng ffmpeg để khớp interface cũ) — core/
+Output: luôn trả PCM s16le mono theo config.TTS_SAMPLE_RATE — core/
 audio_convert.py sẽ resample lại đúng 48kHz PyTgCalls cần.
 """
 import asyncio
@@ -65,13 +65,15 @@ SLOT_TIMEOUT = 8.0
 
 # [v0.9.0] Ngân sách thời gian NỘI BỘ cho toàn bộ vòng lặp quét GeminiPool
 # (tất cả các slot, mọi model/key) — tách riêng khỏi outer timeout ở
-# news_engine.py/news_digest.py. Lý do cần cái này: nếu vòng lặp cứ chạy
-# tới khi outer timeout (asyncio.wait_for ở caller) huỷ NGANG synthesize(),
-# thì fallback gTTS bên trong hàm này (dưới) KHÔNG BAO GIỜ kịp chạy — toàn
-# bộ coroutine (kể cả nhánh gTTS) bị cancel cùng lúc. Đặt trần nội bộ thấp
-# hơn outer timeout một khoảng an toàn để LUÔN dừng vòng Gemini đúng lúc,
-# nhường thời gian còn lại cho gTTS + decode ffmpeg chạy trọn vẹn trước khi
-# outer timeout kịp bắn.
+# news_engine.py/news_digest.py. Đặt trần nội bộ thấp hơn outer timeout một
+# khoảng an toàn để LUÔN tự dừng đúng lúc (raise TTSError) thay vì bị outer
+# timeout huỷ NGANG coroutine.
+#
+# [v0.9.1] Không còn fallback gTTS nên lý do "chừa thời gian cho gTTS chạy"
+# (bản cũ) không còn — nhưng vẫn giữ nguyên giá trị 65s: MAX_CONSECUTIVE_
+# FAIL_PER_MODEL (core/gemini_pool.py) mới là cơ chế chính giúp sweep rớt
+# nhanh xuống model kế khi 1 model die, budget này chỉ là trần an toàn cuối
+# cùng chặn vòng lặp chạy vô hạn. Không đổi vì ngoài scope yêu cầu.
 GEMINI_POOL_BUDGET = 65.0
 
 _GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -85,10 +87,6 @@ _ACCENT_INSTRUCTIONS = {
     "Northern": "Speak with a Northern Vietnamese accent (giọng miền Bắc chuẩn). ",
     "Southern": "Speak with a Southern Vietnamese accent (giọng miền Nam chuẩn). ",
 }
-
-# gTTS chỉ nhận mã ngôn ngữ, không có khái niệm "giọng"/accent riêng biệt
-# như Gemini — dùng chung 1 mã "vi" cho cả 2 accent Bắc/Nam.
-_GTTS_LANG = "vi"
 
 _READ_PROMPT_TEMPLATE = (
     "Read the following text aloud exactly, word for word. "
@@ -201,51 +199,14 @@ class GeminiTTS:
             raise TTSError("Live API trả về audio rỗng.")
         return b"".join(pcm_parts)
 
-    def _call_gtts_sync(self, text: str) -> bytes:
-        """Fallback cuối cùng — gTTS (Google Translate TTS, free, không
-        cần API key). Trả MP3 bytes thô (decode sang PCM ở lớp gọi
-        _decode_mp3_to_pcm, dùng chung ffmpeg subprocess)."""
-        from gtts import gTTS
-        import io
-        buf = io.BytesIO()
-        gTTS(text=text, lang=_GTTS_LANG, slow=False).write_to_fp(buf)
-        return buf.getvalue()
-
-    async def _decode_mp3_to_pcm(self, mp3_bytes: bytes) -> bytes:
-        """Decode MP3 (gTTS) → PCM s16le mono @ TTS_SAMPLE_RATE, để khớp
-        đúng định dạng mà pcm_to_pytgcalls()/pcm_to_mp3() ở audio_convert.py
-        đang mong đợi (giống hệt output của Gemini REST/Live)."""
-        cmd = [
-            "ffmpeg", "-hide_banner", "-loglevel", "error",
-            "-f", "mp3", "-i", "pipe:0",
-            "-f", "s16le", "-ar", str(TTS_SAMPLE_RATE), "-ac", "1",
-            "pipe:1",
-        ]
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await proc.communicate(input=mp3_bytes)
-        if proc.returncode != 0 or not stdout:
-            raise TTSError(f"ffmpeg decode gTTS mp3 lỗi: {stderr.decode(errors='ignore')[:300]}")
-        return stdout
-
-    async def _call_gtts(self, text: str, accent: str) -> bytes:
-        text = _apply_accent(text, accent)
-        loop = asyncio.get_running_loop()
-        fn = functools.partial(self._call_gtts_sync, text)
-        mp3_bytes = await loop.run_in_executor(None, fn)
-        return await self._decode_mp3_to_pcm(mp3_bytes)
-
     # ── Public API ───────────────────────────────────────────────────────
 
     async def synthesize(self, text_chunk: str, voice: str = "", accent: str = "") -> bytes:
         """Tổng hợp giọng nói cho ĐÚNG 1 đoạn text (đã chia sẵn bởi caller,
         xem text_utils.chunk_text) — round-robin qua GeminiPool (model +
-        key), fallback gTTS nếu pool cạn slot. Trả PCM s16le mono @
-        TTS_SAMPLE_RATE, sẵn sàng đưa vào pcm_to_pytgcalls()."""
+        key). Raise TTSError nếu cả 4 model đều cạn slot (không còn fallback
+        gTTS — bỏ ở [v0.9.1]). Trả PCM s16le mono @ TTS_SAMPLE_RATE, sẵn
+        sàng đưa vào pcm_to_pytgcalls()."""
         voice = voice or self.voice
         # Trần cứng số lần thử — chỉ để chặn vòng lặp chạy vô hạn nếu có bug
         # logic khác (không phải cơ chế chính); cơ chế chính giới hạn thời
@@ -261,7 +222,7 @@ class GeminiTTS:
             if asyncio.get_event_loop().time() - start_time >= GEMINI_POOL_BUDGET:
                 log.warning(
                     f"[TTS/Pool] Hết ngân sách {GEMINI_POOL_BUDGET:.0f}s quét GeminiPool "
-                    f"(đã thử {attempts} slot, last_err={last_err}) → dừng sớm, fallback gTTS."
+                    f"(đã thử {attempts} slot, last_err={last_err}) → dừng sớm, bỏ qua tin này."
                 )
                 break
             model, ki, key = slot
@@ -303,11 +264,7 @@ class GeminiTTS:
                 slot = await self._pool.pick_slot()
 
         # Pool cạn slot (hết model/key rảnh, hoặc mọi slot đều vừa fail) →
-        # fallback cuối cùng.
-        log.warning(f"[TTS/Pool] GeminiPool cạn slot (last_err={last_err}) → fallback gTTS.")
-        try:
-            return await self._call_gtts(text_chunk, accent)
-        except asyncio.CancelledError:
-            raise
-        except Exception as e2:
-            raise TTSError(f"Toàn bộ Gemini pool + gTTS đều fail. Lỗi cuối: {last_err or e2}") from e2
+        # [v0.9.1] không còn fallback gTTS, raise thẳng cho caller xử lý
+        # (news_engine.py/news_digest.py đã bắt sẵn TTSError).
+        log.warning(f"[TTS/Pool] GeminiPool cạn slot (last_err={last_err}) → hết cách, bỏ qua tin này.")
+        raise TTSError(f"Toàn bộ Gemini pool (4 model) đều fail. Lỗi cuối: {last_err}")

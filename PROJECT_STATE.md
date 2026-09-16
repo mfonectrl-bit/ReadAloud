@@ -1,7 +1,33 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-16
-**Current version:** v0.9.0 — Bro báo bản tin liên tục KHÔNG đọc được:
+**Current version:** v0.9.1 — Sau khi deploy [0.9.0], log Railway thật
+cho thấy nghe được nhưng TOÀN bằng giọng gTTS (không phải Gemini), tin tới
+phải chờ khá lâu. Soi log xác nhận đúng nghi ngờ của bro: 9-10 lần thử
+liên tiếp 100% rơi vào đúng model REST-1 (`gemini-2.5-flash-preview-tts`),
+chưa từng chạm REST-2 hay 2 model Live trước khi rớt gTTS. Nguyên nhân
+thật: `pick_slot()` [0.9.0] đúng thiết kế (chỉ chuyển model khi vét cạn
+hết key) NHƯNG với 76 key × `SLOT_TIMEOUT=8s`, vét hết 1 model cần ~608s
+trong khi `GEMINI_POOL_BUDGET` chỉ 65s → không ngân sách nào đủ chạm
+model kế khi model đầu outage diện rộng. Đã sửa: `core/gemini_pool.py`
+thêm `MAX_CONSECUTIVE_FAIL_PER_MODEL=20` (bro chọn) — fail 20 lần liên
+tiếp trên 1 model (đếm dồn mọi key) thì block toàn bộ model đó 60s, sweep
+rớt xuống model kế thay vì phải vét hết key; đổi thứ tự 2 model Live
+(3.1-live trước 2.5-native-audio, theo yêu cầu bro), REST giữ nguyên thứ
+tự. `core/tts.py` — bỏ hẳn fallback gTTS (bro: giọng nghe không nổi):
+pool cạn slot → raise thẳng `TTSError`, caller (`news_engine.py`/
+`news_digest.py`) đã bắt sẵn, không cần sửa. `requirements.txt` bỏ
+`gTTS==2.5.3`. Scope đúng 3 file, không đụng `news_engine.py`/
+`news_digest.py` (còn vài comment cũ nhắc gTTS, không ảnh hưởng hành vi,
+để bro quyết có cần dọn không). Verify: `py_compile` PASS, grep sạch
+gtts trong code. 🔴 Chưa test mạng thật — cần bro deploy nghe thử lúc
+REST-1 die diện rộng, xác nhận sweep chạm được model kế + chấp nhận rủi
+ro "cả 4 model đều die thì bỏ tin" (không còn gTTS chống lưng). Xem
+CHANGELOG [0.9.1].
+
+---
+
+**Trước đó (v0.9.0):** — Bro báo bản tin liên tục KHÔNG đọc được:
 nhạc nền phát xong, chime báo tin tới, nhưng không TTS, quay lại nhạc —
 lặp lại liên tục. Đối chiếu code + project "VDDubb" gốc (bro gửi lại để
 tham khảo), xác nhận 2 nguyên nhân: (1) `core/gemini_pool.py` [0.8.0] port

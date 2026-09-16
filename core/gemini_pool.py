@@ -65,15 +65,32 @@ LIVE_TTS_MODELS: set = {
 # [v0.9.0] Thứ tự ưu tiên CỨNG — thay hẳn TTS_WEIGHTS/weighted cycle cũ.
 # Đúng yêu cầu bro: 2 model REST (thường) thử trước theo thứ tự, hết key mới
 # sang model REST kế; hết cả 2 REST mới sang 2 model Live theo đúng thứ tự.
+# [v0.9.1] Đổi thứ tự 2 model Live theo yêu cầu bro: Live-3.1 thử trước
+# Live-2.5-native-audio (trước đây ngược lại) — không ảnh hưởng 2 model REST.
 TTS_PRIORITY: List[str] = [
     "gemini-2.5-flash-preview-tts",                   # REST 1
     "gemini-3.1-flash-tts-preview",                   # REST 2
-    "gemini-2.5-flash-native-audio-preview-12-2025",  # Live 1
-    "gemini-3.1-flash-live-preview",                  # Live 2
+    "gemini-3.1-flash-live-preview",                  # Live 1
+    "gemini-2.5-flash-native-audio-preview-12-2025",  # Live 2
 ]
 
 RETRY_AFTER_ERROR: float = 60.0
 PRUNE_INTERVAL: int       = 45
+
+# [v0.9.1] Fix bug thực tế 16/09/2026: khi 1 model REST bị outage thật (mọi
+# key đều timeout), pick_slot() cũ CHỈ chuyển model kế khi TOÀN BỘ key của
+# model hiện tại bị block — với 76 key × SLOT_TIMEOUT=8s cần tới ~608s mới
+# vét hết 1 model, trong khi GEMINI_POOL_BUDGET (core/tts.py) chỉ 65s → sweep
+# không bao giờ kịp chạm model kế/Live trước khi hết ngân sách (log Railway
+# 16/09: 9-10 lần thử liên tiếp, 100% cùng 1 model, chưa từng chạm REST-2
+# hay Live). Thêm ngưỡng fail LIÊN TIẾP trên CÙNG 1 model (đếm dồn qua các
+# key khác nhau, không phân biệt rate-limit hay lỗi khác) — chạm ngưỡng thì
+# block TOÀN BỘ model đó (mọi key) trong RETRY_AFTER_ERROR giây, y hệt cách
+# rate-limit đang block toàn bộ model của 1 key — để sweep rớt xuống model
+# kế trong thời gian hợp lý thay vì phải vét cạn hết key. Reset về 0 mỗi khi
+# model đó có 1 lần thành công. Bro chọn N=20 (thử rộng rãi qua nhiều key
+# trước khi kết luận model die, không bỏ cuộc sớm như N=3).
+MAX_CONSECUTIVE_FAIL_PER_MODEL: int = 20
 
 
 @dataclass
@@ -122,6 +139,10 @@ class GeminiPool:
         # tự ưu tiên model (TTS_PRIORITY luôn được quét từ đầu mỗi lần gọi).
         self._key_idx: Dict[str, int] = {model: 0 for model in TTS_QUOTA}
 
+        # [v0.9.1] Đếm số lần fail LIÊN TIẾP trên từng model (mọi key cộng
+        # dồn) — xem giải thích MAX_CONSECUTIVE_FAIL_PER_MODEL ở trên.
+        self._model_fail_streak: Dict[str, int] = {model: 0 for model in TTS_QUOTA}
+
         log.info(f"[GeminiPool] keys={len(self._keys)} | tts_priority={TTS_PRIORITY}")
 
     # ── Public API ────────────────────────────────────────────────────────
@@ -167,6 +188,8 @@ class GeminiPool:
             slot = self._slots.get((model, ki))
             if slot:
                 slot.retry_after = 0.0
+            # [v0.9.1] 1 lần thành công → model còn sống, reset streak fail.
+            self._model_fail_streak[model] = 0
 
     async def record_failure(self, model: str, ki: int, is_rate_limit: bool = False, error_str: str = "") -> None:
         now = time.time()
@@ -196,6 +219,24 @@ class GeminiPool:
                 slot = self._slots.get((model, ki))
                 if slot:
                     slot.retry_after = retry_until
+
+            # [v0.9.1] Đếm dồn fail liên tiếp trên model này (bất kể
+            # rate-limit hay lỗi khác, bất kể key nào) — chạm ngưỡng thì
+            # block toàn bộ model (mọi key) để sweep rớt xuống model kế
+            # thay vì phải vét cạn hàng chục/hàng trăm key.
+            streak = self._model_fail_streak.get(model, 0) + 1
+            self._model_fail_streak[model] = streak
+            if streak >= MAX_CONSECUTIVE_FAIL_PER_MODEL:
+                for ki2 in range(len(self._keys)):
+                    s = self._slots.get((model, ki2))
+                    if s:
+                        s.retry_after = max(s.retry_after, retry_until)
+                self._model_fail_streak[model] = 0
+                log.warning(
+                    f"[GeminiPool] model={model} fail {streak} lần liên tiếp "
+                    f"→ block TOÀN BỘ model {RETRY_AFTER_ERROR:.0f}s, sweep "
+                    f"chuyển sang model kế."
+                )
 
     async def blacklist_model(self, model: str) -> None:
         """Vô hiệu hoá vĩnh viễn 1 model (VD: failed_precondition / region
