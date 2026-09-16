@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""core/gemini_pool.py — Round-robin Gemini TTS pool (model + key, REST-first)."""
+"""core/gemini_pool.py — Round-robin Gemini TTS pool (model + key)."""
 
 import asyncio
 import time
@@ -11,38 +11,41 @@ from logger import get_logger
 
 log = get_logger("gemini_pool")
 
-# ── TTS model config (giữ đúng 4 model) ────────────────────────────────────
+# ── TTS model config ───────────────────────────────────────────────────────
 
 TTS_QUOTA: Dict[str, Dict[str, float]] = {
-    # Rate-limited models (REST, thường): rpm=3, interval=20s
-    "gemini-3.1-flash-tts-preview":                  {"rpm": 3,    "interval": 20.0},    
-    "gemini-2.5-flash-preview-tts":                  {"rpm": 3,    "interval": 20.0},
-    # Unlimited RPM/RPD (Live) — không throttle interval
-    "gemini-2.5-flash-native-audio-preview-12-2025": {"rpm": 9999, "interval": 0.0},
+    # Live — Unlimited RPD (AI Studio free tier dashboard)
+    "gemini-3.8-live":                               {"rpm": 9999, "interval": 0.0},
     "gemini-3.1-flash-live-preview":                 {"rpm": 9999, "interval": 0.0},
+    "gemini-2.5-flash-native-audio-preview-12-2025": {"rpm": 9999, "interval": 0.0},
+    # REST — RPD thấp, dễ 429 quota
+    "gemini-3.1-flash-tts-preview":                  {"rpm": 3,    "interval": 20.0},
+    "gemini-2.5-flash-preview-tts":                  {"rpm": 3,    "interval": 20.0},
 }
 
 LIVE_TTS_MODELS: set = {
-    "gemini-2.5-flash-native-audio-preview-12-2025",
+    "gemini-3.8-live",
     "gemini-3.1-flash-live-preview",
+    "gemini-2.5-flash-native-audio-preview-12-2025",
 }
 
-# [v0.9.13] Giống VDDubb TTS_GLOBAL_SEMAPHORE — giới hạn Live WebSocket
-# song song. Quá nhiều connect Live cùng lúc → treo / timeout hàng loạt.
+# Giới hạn Live WebSocket song song (tránh 409 / treo).
 LIVE_MAX_CONCURRENT = 6
 LIVE_SEMAPHORE = asyncio.Semaphore(LIVE_MAX_CONCURRENT)
 
-# [v0.9.14] Failover sớm — REST/Live không đốt quá nhiều key khi model treo.
 LIVE_MAX_FAILS_BEFORE_SWITCH = 4
 REST_MAX_FAILS_BEFORE_SWITCH = 6
 
-# [v0.9.14] REST trước — tin dài ổn định (Live fallback khi REST fail).
-# VDDubb Live mượt vì segment ngắn; ReadAloud đọc cả bản tin → REST tin cậy hơn.
+# [v0.9.20] Live 3.8 đứng đầu (unlimited RPD). Không dùng
+# gemini-3.8-live-extended-thinking — reasoning async, turn_complete ≠ idle,
+# không hợp pure TTS đọc tin.
+# Docs: ai.google.dev/gemini-api/docs/models/gemini-3.8-live
 TTS_PRIORITY: List[str] = [
+    "gemini-3.8-live",                               # Live 3.8 (ưu tiên)
+    "gemini-3.1-flash-live-preview",                  # Live 3.1
+    "gemini-2.5-flash-native-audio-preview-12-2025",  # Live 2.5
     "gemini-3.1-flash-tts-preview",                   # REST 1
     "gemini-2.5-flash-preview-tts",                   # REST 2
-    "gemini-3.1-flash-live-preview",                  # Live 1
-    "gemini-2.5-flash-native-audio-preview-12-2025",  # Live 2
 ]
 
 

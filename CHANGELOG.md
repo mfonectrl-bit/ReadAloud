@@ -2,6 +2,19 @@
 
 ---
 
+## [0.9.20] — 2026-09-16 — Thêm gemini-3.8-live (unlimited RPD)
+
+### Docs
+- `gemini-3.8-live`: audio TTS, thay 3.1 Flash Live, low-latency.
+- `gemini-3.8-live-extended-thinking`: **không thêm** — thinking async,
+  `turn_complete` không = idle → không hợp đọc tin thuần.
+
+### Pool
+- Ưu tiên: **3.8 Live → 3.1 Live → 2.5 native → REST**
+- Quota Live: unlimited rpm/interval 0
+
+---
+
 ## [0.9.19] — 2026-09-16 — Giảm 429 + fix digest mp3_bytes
 
 ### 429
