@@ -2,6 +2,42 @@
 
 ---
 
+## [0.9.4] — 2026-09-16 — Parallel TTS (live + digest) + siết prompt đọc đủ "Global News Hubs"
+
+### Yêu cầu
+1. Sau chime, TTS nhiều tin không gộp tuần tự — mỗi tin 1 luồng parallel,
+   giữ thứ tự, merge rồi phát (giảm thời gian chờ sau chime).
+2. AI tự bỏ đọc "Global News Hubs" (dòng cuối mỗi tin / tên kênh) → siết prompt.
+3. Live: không chime giữa các tin (chỉ chime khi tin mới tới hệ thống).
+4. Cả live + digest đều parallel.
+
+### Đã sửa
+
+**core/tts.py**
+- `_READ_PROMPT_TEMPLATE` + `_LIVE_SYSTEM_INSTRUCTION`: bắt buộc đọc từ
+  đầu đến cuối, không bỏ chữ ký/footer, nêu rõ "Global News Hubs".
+
+**core/news_digest.py**
+- Parallel TTS mọi chunk mọi tin trong lô (`asyncio.gather`), ghép theo
+  (item_idx, chunk_idx).
+- Trước đây chỉ `chunks[0]` → mất phần cuối tin dài.
+- Timeout digest 110s → 300s (khớp live).
+
+**core/news_engine.py**
+- Bỏ gộp tin (`_pop_coalesced` chỉ còn pop 1).
+- `_parallel_prepare_queue` / `_ready_buffer`: drain toàn queue → TTS
+  parallel từng tin → phát FIFO.
+- `_prepare_item_pcm_only`: TTS parallel mọi chunk trong 1 tin.
+- Chime chỉ khi tin mới tới / hết nhạc có tin chờ — không chime giữa tin.
+- Giữ idle-skip và FIFO không-cancel ([v0.9.3]).
+
+### Verify
+- ast.parse PASS 3 file
+- Prompt có "Global News Hubs"
+- Digest có gather + không chỉ chunks[0]
+
+---
+
 ## [0.9.3] — 2026-09-16 — Fix nhiều tin dồn chỉ đọc tin cuối (đang có người nghe)
 
 ### Bug report

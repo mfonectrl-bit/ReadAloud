@@ -111,29 +111,17 @@ class NewsDigestBuffer:
         self._flush_task = asyncio.create_task(self._build_and_post(batch))
 
     async def _synth_digest_chunk(self, text: str, voice: str, accent: str) -> bytes:
-        """[v0.8.0] Đồng bộ theo NewsEngine._synth_and_convert() — tts.
-        synthesize() tự round-robin model+key qua GeminiPool + fallback
-        gTTS bên trong, không còn if/else REST-rồi-Live cứng riêng ở đây
-        nữa (trước đây cố tình lặp lại logic để tránh đụng NewsEngine —
-        giờ cả 2 nơi cùng gọi 1 điểm vào duy nhất là tts.synthesize()).
-        [v0.9.0] 90s→110s: đồng bộ đúng với NewsEngine._synth_and_convert()
-        — synthesize() tự giới hạn vòng quét GeminiPool ở
-        GEMINI_POOL_BUDGET=65s (core/tts.py) rồi mới rơi xuống gTTS, outer
-        timeout ở đây phải đủ rộng để không huỷ ngang đúng lúc gTTS đang
-        chạy (xem CHANGELOG [0.9.0])."""
+        """TTS 1 đoạn — timeout 300s đồng bộ live (tts.synthesize TTS_MAX_WAIT)."""
         try:
             raw_pcm = await asyncio.wait_for(
                 self.tts.synthesize(text, voice=voice, accent=accent),
-                timeout=110.0,
+                timeout=300.0,
             )
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError as e:
-            raise TTSError(f"TTS timeout (110s) [digest]: {e}") from e
-        # speed=1.0 ở bước này — tốc độ THẬT của kênh áp dụng 1 LẦN DUY
-        # NHẤT cho toàn bộ audio đã ghép ở _build_and_post(), không áp
-        # từng đoạn (atempo lặp nhiều lần từng đoạn ngắn dễ méo tiếng hơn
-        # áp 1 lần cho cả khối dài).
+            raise TTSError(f"TTS timeout (300s) [digest]: {e}") from e
+        # speed=1.0 — tốc độ kênh áp 1 LẦN cho cả khối ở _build_and_post().
         return await pcm_to_pytgcalls(raw_pcm, speed=1.0)
 
     @staticmethod
@@ -167,48 +155,76 @@ class NewsDigestBuffer:
             log.info(f"[{self.channel_id}] [digest] Bắt đầu tạo bản audio tổng hợp "
                      f"{len(batch)} tin (voice={voice}, accent={accent}, speed={speed}).")
 
-            segments: List[bytes] = []
-            kept_items: List[dict] = []
+            # [v0.9.4] Parallel TTS toàn bộ chunk của mọi tin trong lô —
+            # giữ thứ tự (item_idx, chunk_idx), ghép lại sau. Đọc HẾT chunk
+            # (trước đây chỉ chunks[0] → mất phần cuối tin, vd "Global News Hubs").
+            jobs: List[tuple] = []  # (item_idx, chunk_idx, text)
+            valid_items: List[tuple] = []  # (orig_idx, item)
             for idx, item in enumerate(batch):
                 text = item["text"].strip()
                 if not text:
                     continue
-                text_for_tts = build_reading_text(text)
-                text_for_tts = _clean_for_speech(text_for_tts)
+                text_for_tts = _clean_for_speech(build_reading_text(text))
                 chunks = chunk_text(text_for_tts, TTS_MAX_CHARS_PER_CALL)
                 if not chunks:
                     continue
-                tts_text = chunks[0]
-                if idx == 0:
-                    # [v0.7.1] Chỉ đọc câu giới thiệu ở TIN ĐẦU TIÊN của cả
-                    # lô (không lặp lại mỗi tin nữa — xác nhận với bro,
-                    # trước đó bị đọc lặp 20 lần khá rườm). Các tin còn lại
-                    # chỉ phân biệt bằng tiếng chime.
-                    tts_text = _NEWSREADER_INSTRUCTION + tts_text
+                item_slot = len(valid_items)
+                valid_items.append((idx, item))
+                for c_idx, chunk in enumerate(chunks):
+                    tts_text = chunk
+                    if item_slot == 0 and c_idx == 0:
+                        tts_text = _NEWSREADER_INSTRUCTION + tts_text
+                    jobs.append((item_slot, c_idx, tts_text))
+
+            if not jobs:
+                log.warning(f"[{self.channel_id}] [digest] Lô không có text hợp lệ — bỏ qua.")
+                return
+
+            log.info(f"[{self.channel_id}] [digest] Parallel TTS {len(jobs)} đoạn "
+                     f"({len(valid_items)} tin).")
+
+            async def _one(job):
+                item_slot, c_idx, tts_text = job
                 try:
                     pcm = await self._synth_digest_chunk(tts_text, voice, accent)
+                    return item_slot, c_idx, pcm, None
                 except (TTSError, AudioConvertError) as e:
-                    log.warning(f"[{self.channel_id}] [digest] Lỗi TTS 1 tin trong lô, bỏ qua "
-                                f"đúng tin đó (không huỷ cả lô): {e}")
+                    return item_slot, c_idx, None, e
+
+            results = await asyncio.gather(*[_one(j) for j in jobs])
+
+            # Gom PCM theo item_slot, giữ thứ tự chunk.
+            by_item: dict = {i: {} for i in range(len(valid_items))}
+            for item_slot, c_idx, pcm, err in results:
+                if err is not None or pcm is None:
+                    log.warning(f"[{self.channel_id}] [digest] Lỗi TTS item={item_slot} "
+                                f"chunk={c_idx}: {err}")
                     continue
-                segments.append(pcm)
+                by_item[item_slot][c_idx] = pcm
+
+            segments: List[bytes] = []
+            kept_items: List[dict] = []
+            for item_slot, (_orig_idx, item) in enumerate(valid_items):
+                chunk_map = by_item.get(item_slot) or {}
+                if not chunk_map:
+                    log.warning(f"[{self.channel_id}] [digest] Bỏ tin slot={item_slot} "
+                                f"(mọi chunk TTS lỗi).")
+                    continue
+                ordered = [chunk_map[k] for k in sorted(chunk_map.keys())]
+                segments.append(b"".join(ordered))
                 kept_items.append(item)
 
             if not segments:
-                log.warning(f"[{self.channel_id}] [digest] Cả lô {len(batch)} tin đều lỗi TTS — bỏ qua lô này.")
+                log.warning(f"[{self.channel_id}] [digest] Cả lô lỗi TTS — bỏ qua lô này.")
                 await self._notify(f"⚠️ Không tạo được bản tin audio tổng hợp (lỗi TTS toàn bộ {len(batch)} tin).")
                 return
 
-            # [v0.7.1] Đọc lại y nguyên câu giới thiệu ở CUỐI audio (đoạn
-            # âm thanh riêng, tách bằng chime như mọi đoạn khác — không
-            # gắn dính vào tin cuối) — xác nhận với bro. Lỗi TTS ở câu kết
-            # thì bỏ qua, KHÔNG huỷ cả bản audio đã có sẵn.
+            # Câu giới thiệu cuối audio (chime tách) — lỗi thì bỏ, không huỷ lô.
             try:
                 closing_pcm = await self._synth_digest_chunk(_NEWSREADER_INSTRUCTION, voice, accent)
                 segments.append(closing_pcm)
             except (TTSError, AudioConvertError) as e:
-                log.warning(f"[{self.channel_id}] [digest] Lỗi TTS câu kết cuối audio — bỏ qua, "
-                            f"không huỷ cả bản audio: {e}")
+                log.warning(f"[{self.channel_id}] [digest] Lỗi TTS câu kết — bỏ qua: {e}")
 
             chime = generate_news_stinger_pcm()
             combined = segments[0]

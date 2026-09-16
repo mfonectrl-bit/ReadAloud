@@ -77,15 +77,20 @@ _ACCENT_INSTRUCTIONS = {
 }
 
 _READ_PROMPT_TEMPLATE = (
-    "Read the following text aloud exactly, word for word. "
+    "Read the following text aloud exactly, word for word, from the first "
+    "word to the last word. "
     "Do not summarize, do not comment, do not ask questions, "
-    "do not add any extra words. Only speak the text:\n\n{text}"
+    "do not add any extra words, and do not skip any part of the text — "
+    "including channel names, signatures, and footers such as "
+    "'Global News Hubs'. Only speak the text:\n\n{text}"
 )
 
 _LIVE_SYSTEM_INSTRUCTION = (
     "You are a pure text-to-speech engine. "
-    "Read the given text aloud exactly, word for word. "
+    "Read the given text aloud exactly, word for word, from start to end. "
     "Never summarize, paraphrase, ask questions, or add commentary. "
+    "Never skip the ending — always read channel names, signatures, and "
+    "footers such as 'Global News Hubs' in full. "
     "Skip version tags like GM3.1: GM2.5: GM3.5: — do not read them. "
     "If you see a URL or link, say only: Xem link ở bản tin."
 )
