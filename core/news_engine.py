@@ -447,6 +447,51 @@ class NewsEngine:
             }
         return first
 
+    async def _cold_start_check_listener(self) -> bool:
+        """[v0.8.2] Dùng ở các điểm "vừa join/rejoin xong, sắp convert
+        nhạc nền/TTS thật" (resume_after_restart() — gọi từ
+        channel_manager.restore_from_state() Cách B — và _rejoin()).
+
+        Bug bro báo: mỗi lần deploy/rejoin, app convert nhạc + phát ngay
+        (tốn CPU convert_file() thật) rồi MỚI kiểm tra có ai nghe không
+        (qua on_listener_change() debounce 15s) — thừa việc nếu chưa ai
+        vào nghe (log Railway thật xác nhận: convert nhạc lúc 02:54:42,
+        mãi 02:55:00 mới phát hiện "Vắng người nghe").
+
+        Cơ chế check đã có sẵn, chỉ cần đảo thứ tự: join NHẸ bằng PCM im
+        lặng trước (join_silent() — không convert file gì cả, giữ đúng
+        banner "Phát trực tiếp" như Cách B yêu cầu), rồi hỏi lại
+        participants THẬT qua refresh_listeners() (có sẵn từ [0.6.3],
+        trước đây chỉ dùng để seed sau khi ĐÃ phát nhạc/tin thật).
+
+        - Có người nghe → trả True, để caller convert/phát như cũ.
+        - Chưa ai nghe → vào thẳng _enter_idle() (không chờ debounce 15s
+          nữa vì đằng nào cũng CHƯA phát gì để mà "vắng người khỏi 1 thứ
+          đang phát") — _idle_poll_loop() có sẵn sẽ tự phát hiện người
+          vào sau và trigger phát THẬT lần đầu qua nhánh mới thêm ở
+          _resume_after_idle(). Trả False — caller khỏi làm gì thêm."""
+        try:
+            await self.voice.join_silent(self.channel_id, seconds=60.0)
+        except VoiceManagerError as e:
+            log.warning(f"[{self.channel_id}] Lỗi join nhẹ trước khi check người nghe: {e}")
+            return False
+        await asyncio.sleep(1.0)
+        has_listener = await self.voice.refresh_listeners(self.channel_id)
+        if has_listener:
+            return True
+        log.info(f"[{self.channel_id}] Chưa có ai nghe ngay sau khi join — bỏ qua convert "
+                 f"nhạc/tin (giữ banner 'Phát trực tiếp'), tự phát khi có người vào.")
+        await self._enter_idle()
+        return False
+
+    async def resume_after_restart(self) -> bool:
+        """[v0.8.2] Thay cho gọi thẳng play_next_sequential() ở
+        channel_manager.restore_from_state() (Cách B) — xem
+        _cold_start_check_listener() để biết lý do."""
+        if await self._cold_start_check_listener():
+            return await self.play_next_sequential()
+        return False
+
     async def play_next_sequential(self) -> bool:
         item = await self._pop_coalesced_from_queue()
         if not item:
@@ -715,10 +760,19 @@ class NewsEngine:
             self._was_playing_before_idle = False
             self._pending_advance_on_resume = False
 
-            if await self._play_background_music():
-                return "đang phát nhạc nền chờ tin mới."
-            await self.voice.join_silent(self.channel_id, seconds=60.0)
-            return "đang chờ (im lặng) — mọi người bấm 'Tham gia' nghe được rồi."
+            # [v0.8.2] Trước đây gọi thẳng _play_background_music() ở
+            # đây bất kể có ai nghe không — đúng chỗ log Railway thật bro
+            # gửi bắt được (convert nhạc lúc 02:54:42, ngay sau dòng
+            # "[call-health-poll] ... tự rejoin" 02:54:34, mãi 02:55:00
+            # mới phát hiện vắng người). Giờ check người nghe TRƯỚC (xem
+            # _cold_start_check_listener() — hàm đó tự lo cả việc
+            # join_silent giữ banner nếu chưa ai nghe).
+            if await self._cold_start_check_listener():
+                if await self._play_background_music():
+                    return "đang phát nhạc nền chờ tin mới."
+                await self.voice.join_silent(self.channel_id, seconds=60.0)
+                return "đang chờ (im lặng) — mọi người bấm 'Tham gia' nghe được rồi."
+            return "chưa có ai nghe — giữ banner (im lặng), sẽ tự phát khi có người vào."
 
     async def on_call_ended(self) -> None:
         """[v0.6.10] pytgcalls báo voice chat của channel này vừa bị đóng
@@ -914,6 +968,14 @@ class NewsEngine:
                     log.warning(f"[{self.channel_id}] Lỗi resume khi có người vào lại: {e}")
                 if self._chunk_queue and not self._prefetch_task:
                     self._kick_off_prefetch()
+        else:
+            # [v0.8.2] _was_playing_before_idle=False — vào idle lúc CHƯA
+            # từng phát gì thật (xem _cold_start_check_listener()), nên
+            # không có stream cũ nào để voice.resume() cả. Có người nghe
+            # lần đầu → đây là lúc bắt đầu phát THẬT lần đầu tiên.
+            log.info(f"[{self.channel_id}] Có người nghe lần đầu sau khi giữ banner chờ "
+                     f"— bắt đầu phát.")
+            await self.play_next_sequential()
         self._was_playing_before_idle = False
         
     async def close(self) -> None:

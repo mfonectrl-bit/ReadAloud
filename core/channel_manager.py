@@ -105,10 +105,15 @@ class ChannelManager:
             playback = await engine.state.get_playback()
             if playback == "playing":
                 log.info(f"[{cid}] playback='playing' lúc restart — tự phát tiếp hàng đợi (Cách B).")
-                # play_next_sequential() TỰ LO đủ cả 2 trường hợp hàng đợi
-                # rỗng: thử nhạc nền trước, không có thì join_silent() giữ
-                # banner "Phát trực tiếp" — xem NewsEngine.play_next_sequential().
-                # Không cần fallback riêng ở đây nữa (tránh join 2 lần).
-                await engine.play_next_sequential()
+                # [v0.8.2] Trước đây gọi thẳng play_next_sequential() ở
+                # đây — convert nhạc/TTS thật ngay, KHÔNG kiểm tra có ai
+                # đang nghe không (log Railway thật xác nhận: convert
+                # nhạc lúc mới deploy dù chưa ai vào nghe, mãi 15-46s sau
+                # mới phát hiện vắng người qua debounce). Giờ dùng
+                # resume_after_restart() — tự join nhẹ (không convert) +
+                # check người nghe THẬT trước, chỉ convert/phát nếu có
+                # người, không thì giữ banner chờ (xem CHANGELOG [0.8.2],
+                # NewsEngine._cold_start_check_listener()).
+                await engine.resume_after_restart()
         log.info(f"Khôi phục {len(channel_ids)} kênh từ Redis sau restart.")
         return len(channel_ids)
