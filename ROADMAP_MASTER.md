@@ -1,5 +1,12 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-16 (v0.9.2 — Fix ImportError deploy crash)
+
+- [x] ImportError next_model_in_chain từ gemini_pool (tts.py v0.9.2 gọi nhưng pool chưa có)
+- [x] pick_slot / wait_and_pick thiếu locked_model param
+- [ ] Deploy Railway xác nhận process start OK
+- [ ] Nghe thử TTS sau khi pool start được
+
 ## Rà soát 2026-09-16 (v0.9.1 — sweep không chạm nổi model kế khi outage diện rộng + bỏ hẳn gTTS)
 
 - [x] Log Railway thật sau [0.9.0] xác nhận đúng nghi ngờ của bro: 9-10

@@ -2,6 +2,36 @@
 
 ---
 
+## [0.9.2] — 2026-09-16 — Fix ImportError next_model_in_chain + locked_model support
+
+### Bug report
+Deploy crash ngay khi start:
+`ImportError: cannot import name 'next_model_in_chain' from 'core.gemini_pool'`
+
+### Reproduce
+main.py → channel_manager → news_engine → news_digest → tts.py:53
+from core.gemini_pool import get_gemini_pool, LIVE_TTS_MODELS, next_model_in_chain
+
+### Nguyên nhân
+tts.py (thiết kế v0.9.2) gọi next_model_in_chain() và wait_and_pick(locked_model=...)
+nhưng gemini_pool.py chưa export/implement 2 phần đó.
+
+### Đã sửa (đúng scope)
+**core/gemini_pool.py**
+- Thêm next_model_in_chain(model) → model kế trong TTS_PRIORITY hoặc None.
+- pick_slot(locked_model=None) + wait_and_pick(..., locked_model=None):
+  khi locked_model có giá trị chỉ quét đúng model đó.
+
+Không đụng tts.py, không refactor, không đổi behavior khác.
+
+### Verify
+- Import get_gemini_pool, LIVE_TTS_MODELS, next_model_in_chain: OK
+- next_model_in_chain logic đúng theo TTS_PRIORITY
+- py_compile / ast.parse PASS
+- File gốc giữ nguyên, chỉ sửa trên draft
+
+---
+
 ## [0.9.1] — 2026-09-16 — Sweep không chạm nổi model kế khi 1 model outage diện rộng + bỏ hẳn fallback gTTS (giọng nghe không nổi)
 
 ### Bug report (từ bro, log Railway thật sau khi deploy [0.9.0])

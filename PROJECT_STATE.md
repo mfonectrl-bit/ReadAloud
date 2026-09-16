@@ -1,7 +1,10 @@
 # PROJECT STATE — News Voice Bot
 
-**Last updated:** 2026-09-16
-**Current version:** v0.9.1 — Sau khi deploy [0.9.0], log Railway thật
+## [0.9.2] Hotfix 2026-09-16
+- Fixed ImportError: next_model_in_chain missing from gemini_pool.py
+- Added locked_model support to pick_slot / wait_and_pick
+- Deploy should start without import crash
+
 cho thấy nghe được nhưng TOÀN bằng giọng gTTS (không phải Gemini), tin tới
 phải chờ khá lâu. Soi log xác nhận đúng nghi ngờ của bro: 9-10 lần thử
 liên tiếp 100% rơi vào đúng model REST-1 (`gemini-2.5-flash-preview-tts`),

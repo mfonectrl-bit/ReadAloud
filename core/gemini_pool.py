@@ -75,6 +75,18 @@ TTS_PRIORITY: List[str] = [
 
 ]
 
+
+def next_model_in_chain(model: str) -> Optional[str]:
+    """Trả về model kế tiếp trong TTS_PRIORITY, hoặc None nếu đã là model cuối.
+    Dùng bởi tts.py khi fail liên tiếp đủ ngưỡng trên 1 model."""
+    try:
+        idx = TTS_PRIORITY.index(model)
+    except ValueError:
+        return None
+    if idx + 1 < len(TTS_PRIORITY):
+        return TTS_PRIORITY[idx + 1]
+    return None
+
 RETRY_AFTER_ERROR: float = 60.0
 PRUNE_INTERVAL: int       = 45
 
@@ -148,21 +160,27 @@ class GeminiPool:
 
     # ── Public API ────────────────────────────────────────────────────────
 
-    async def pick_slot(self) -> Optional[Tuple[str, int, str]]:
+    async def pick_slot(self, locked_model: Optional[str] = None) -> Optional[Tuple[str, int, str]]:
         """Trả về (model, key_index, key) rảnh tiếp theo, LUÔN quét theo
         đúng thứ tự TTS_PRIORITY (REST trước, Live sau) — không trộn theo
         trọng số. Trong từng model, round-robin qua key theo con trỏ
         `_key_idx[model]` để trải tải. Trả None nếu KHÔNG có slot nào rảnh
         NGAY LÚC NÀY ở bất kỳ model nào (không chờ — dùng wait_and_pick() nếu
-        cần chờ)."""
+        cần chờ).
+
+        locked_model: nếu truyền, chỉ quét đúng model đó (dùng khi tts.py
+        đã chuyển sang model kế và muốn giữ model đó)."""
         if not self._keys:
             return None
 
         now = time.time()
         n_keys = len(self._keys)
+        models = [locked_model] if locked_model else TTS_PRIORITY
 
         async with self._lock:
-            for model in TTS_PRIORITY:
+            for model in models:
+                if model not in TTS_QUOTA:
+                    continue
                 start = self._key_idx.get(model, 0)
                 for i in range(n_keys):
                     ki = (start + i) % n_keys
@@ -173,11 +191,12 @@ class GeminiPool:
                         return model, ki, self._keys[ki]
         return None
 
-    async def wait_and_pick(self, timeout: float = 5.0) -> Optional[Tuple[str, int, str]]:
-        """Chờ tối đa `timeout` giây cho tới khi có slot rảnh."""
+    async def wait_and_pick(self, timeout: float = 5.0, locked_model: Optional[str] = None) -> Optional[Tuple[str, int, str]]:
+        """Chờ tối đa `timeout` giây cho tới khi có slot rảnh.
+        locked_model: nếu truyền, chỉ quét đúng model đó."""
         deadline = time.time() + timeout
         while True:
-            slot = await self.pick_slot()
+            slot = await self.pick_slot(locked_model=locked_model)
             if slot:
                 return slot
             if time.time() >= deadline:
