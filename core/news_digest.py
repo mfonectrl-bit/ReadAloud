@@ -111,33 +111,20 @@ class NewsDigestBuffer:
         self._flush_task = asyncio.create_task(self._build_and_post(batch))
 
     async def _synth_digest_chunk(self, text: str, voice: str, accent: str) -> bytes:
-        """Tương tự NewsEngine._synth_and_convert() (REST TTS, fallback
-        Live API nếu REST fail/timeout) — cố tình KHÔNG dùng chung hàm với
-        NewsEngine để tránh đụng vào code luồng đọc live đang chạy ổn
-        định (chỉ sửa đúng scope, không refactor lan sang phần khác)."""
+        """[v0.8.0] Đồng bộ theo NewsEngine._synth_and_convert() — tts.
+        synthesize() tự round-robin model+key qua GeminiPool + fallback
+        gTTS bên trong, không còn if/else REST-rồi-Live cứng riêng ở đây
+        nữa (trước đây cố tình lặp lại logic để tránh đụng NewsEngine —
+        giờ cả 2 nơi cùng gọi 1 điểm vào duy nhất là tts.synthesize())."""
         try:
             raw_pcm = await asyncio.wait_for(
-                self.tts.synthesize_chunk(text, voice=voice, accent=accent),
-                timeout=45.0,
+                self.tts.synthesize(text, voice=voice, accent=accent),
+                timeout=60.0,
             )
-        except (TTSError, asyncio.TimeoutError) as e:
-            log.warning(f"[{self.channel_id}] [digest] REST TTS fail/timeout, fallback Live: {e}")
-            
-            # [Fix] Yield cho event loop 0.1s để WebSocket/Connection cũ của REST 
-            # kịp thu hồi hoàn toàn, tránh rơi vào RuntimeError dọn dẹp dở dang
-            await asyncio.sleep(0.1)
-            
-            try:
-                raw_pcm = await asyncio.wait_for(
-                    self.tts.synthesize_chunk_live(text, voice=voice, accent=accent),
-                    timeout=35.0,
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception as e2:
-                raise TTSError(f"TTS timeout/fail REST+Live: {e2}") from e2
         except asyncio.CancelledError:
             raise
+        except asyncio.TimeoutError as e:
+            raise TTSError(f"TTS timeout (60s) [digest]: {e}") from e
         # speed=1.0 ở bước này — tốc độ THẬT của kênh áp dụng 1 LẦN DUY
         # NHẤT cho toàn bộ audio đã ghép ở _build_and_post(), không áp
         # từng đoạn (atempo lặp nhiều lần từng đoạn ngắn dễ méo tiếng hơn

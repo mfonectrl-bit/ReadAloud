@@ -84,13 +84,16 @@ def _load_gemini_keys() -> list:
 
 
 GEMINI_API_KEYS = _load_gemini_keys()
-TTS_MODEL       = _env("TTS_MODEL", "gemini-2.5-flash-preview-tts")   # xem README: đổi được qua env
+# [v0.8.0] TTS_MODEL/TTS_LIVE_MODEL KHÔNG còn được đọc nữa — core/tts.py
+# giờ round-robin CẢ 4 model TTS (2 live + 2 REST) LẪN toàn bộ
+# GEMINI_API_KEYS qua core/gemini_pool.py (port từ project "VDDubb"), thay
+# vì cố định 1 model REST + 1 model Live qua 2 biến env này. Model cụ thể
+# hardcode trong gemini_pool.py (TTS_QUOTA/TTS_WEIGHTS) — đổi phải sửa ở
+# đó, không đổi được qua env nữa. Giữ lại 2 dòng _env() dưới đây chỉ để
+# không phá .env.example/Railway hiện có (đọc vào nhưng không dùng tới).
+TTS_MODEL       = _env("TTS_MODEL", "gemini-2.5-flash-preview-tts")   # KHÔNG còn dùng — xem ghi chú trên
 TTS_VOICE       = _env("TTS_VOICE", "Kore")
-# Model Gemini Live dùng cho TTS streaming (thay REST generateContent cũ) —
-# xem CHANGELOG bug "delay 30s trước khi đọc" + project "VDDubb". Model
-# Live KHÔNG bị giới hạn RPD như model REST (rate-limited 3 request/phút),
-# lợi ích thực tế lớn hơn cả phần giảm delay.
-TTS_LIVE_MODEL  = _env("TTS_LIVE_MODEL", "gemini-3.1-flash-live-preview")
+TTS_LIVE_MODEL  = _env("TTS_LIVE_MODEL", "gemini-3.1-flash-live-preview")  # KHÔNG còn dùng — xem ghi chú trên
 TTS_SAMPLE_RATE = _env_int("TTS_SAMPLE_RATE", 24000)   # Gemini TTS trả PCM 24kHz mono s16le
 
 # Giới hạn ký tự / lần gọi TTS — bài dài phải chia đoạn (xem core/tts.py).

@@ -10,3 +10,6 @@ requests==2.32.3
 google-genai==2.8.0
 cryptg
 FastTelethonhelper
+# [v0.8.0] Fallback TTS cuối cùng khi GeminiPool cạn slot (model+key) —
+# xem core/tts.py::_call_gtts. Free, không cần API key, giọng khác Kore.
+gTTS==2.5.3

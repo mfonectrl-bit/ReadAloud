@@ -242,24 +242,18 @@ class NewsEngine:
                       f"tiêu thụ kết quả nếu còn cần dùng tới): {exc}")
 
     async def _synth_and_convert(self, text_chunk: str, voice: str, accent: str, speed: float) -> bytes:
+        # [v0.8.0] tts.synthesize() tự round-robin model+key qua GeminiPool
+        # (core/gemini_pool.py) + fallback gTTS cuối cùng bên trong — không
+        # còn if/else REST-rồi-Live cứng ở đây nữa (xem CHANGELOG).
         try:
             raw_pcm = await asyncio.wait_for(
-                self.tts.synthesize_chunk(text_chunk, voice=voice, accent=accent),
-                timeout=45.0,
+                self.tts.synthesize(text_chunk, voice=voice, accent=accent),
+                timeout=60.0,
             )
-        except (TTSError, asyncio.TimeoutError) as e:
-            log.warning(f"[{self.channel_id}] REST TTS fail/timeout, fallback Live: {e}")
-            try:
-                raw_pcm = await asyncio.wait_for(
-                    self.tts.synthesize_chunk_live(text_chunk, voice=voice, accent=accent),
-                    timeout=35.0,
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception as e2:
-                raise TTSError(f"TTS timeout/fail REST+Live: {e2}") from e2
         except asyncio.CancelledError:
             raise
+        except asyncio.TimeoutError as e:
+            raise TTSError(f"TTS timeout (60s): {e}") from e
         return await pcm_to_pytgcalls(raw_pcm, speed=speed)
 
     # ── Chuẩn bị (TTS đoạn đầu + convert) 1 tin, KHÔNG phát ─────────────
