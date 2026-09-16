@@ -2,6 +2,19 @@
 
 ---
 
+## [0.9.10] — 2026-09-16 — Giảm timeout 1 lần thử Live 15s / REST 20s
+
+### Giải thích
+Log `attempt timeout (35s)` là **chờ API Live treo**, không phải delay giữa key.
+`KEY_SWITCH_DELAY` vẫn = **2s**. Tổng khoảng cách log ≈ timeout + 2s.
+
+### Đã sửa
+- `LIVE_ATTEMPT_TIMEOUT`: 35 → **15s**
+- `REST_ATTEMPT_TIMEOUT`: 35 → **20s**
+- `KEY_SWITCH_DELAY`: giữ **2s**
+
+---
+
 ## [0.9.9] — 2026-09-16 — Nhạc nền khi chờ TTS tin kế (sau khi hết tin đang đọc)
 
 ### Bug (log)

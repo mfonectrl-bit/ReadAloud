@@ -54,15 +54,15 @@ from logger import get_logger
 
 log = get_logger("tts")
 
-# [v0.9.6] Timeout 1 lần gọi — đủ cho TTS thành công (~15–25s log thật),
-# fail nhanh khi Live treo thay vì 60s/key như trước.
-REST_ATTEMPT_TIMEOUT = 35.0
-LIVE_ATTEMPT_TIMEOUT = 35.0
+# [v0.9.10] Timeout 1 lần gọi = thời gian CHỜ API trả lời (không phải
+# delay giữa key). Live hay treo → timeout ngắn để xoay key nhanh.
+# Sau fail chỉ ngủ KEY_SWITCH_DELAY (2s) rồi thử key kế.
+REST_ATTEMPT_TIMEOUT = 20.0
+LIVE_ATTEMPT_TIMEOUT = 15.0
 
-# Trần tổng 1 lượt synthesize — cho phép vét nhiều key trước khi bỏ cuộc.
 TTS_MAX_WAIT = 600.0
 
-# [v0.9.6] Delay cố định ~2s giữa 2 lần thử key (tránh 429, không chờ 60s).
+# Delay cố định sau mỗi key fail trước khi thử key kế (tránh 429).
 KEY_SWITCH_DELAY = 2.0
 
 _GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
