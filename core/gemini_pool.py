@@ -2,25 +2,38 @@
 """
 core/gemini_pool.py — Round-robin TTS pool cho Gemini (model + key).
 
-Port lại đúng cơ chế GeminiPool của project "VDDubb" (managers/gemini_pool.py,
-class GeminiPool) — đã chạy ổn định thật ở đó — cho use-case TTS của
-ReadAloud. Khác với VDDubb 2 điểm (đã chốt với bro trước khi code):
-  1. Bỏ hẳn phần Translation (TRANSLATE_QUOTA/TRANSLATE_WEIGHTS/translate
-     cycle) — ReadAloud không dùng Gemini để dịch, chỉ TTS.
-  2. Bỏ cơ chế `preferred_model` (lock 1 model xuyên suốt 1 "job" dub cả
-     video của VDDubb) — ReadAloud mỗi chunk tin tức độc lập, không cần giữ
-     giọng nhất quán xuyên nhiều đoạn dài như dub video, nên để mỗi chunk
-     tự do round-robin qua weighted cycle.
+[v0.9.0] THAY THẾ HOÀN TOÀN cơ chế "weighted cycle" (mix cả 4 model theo
+trọng số) đã port nguyên xi từ "VDDubb" ở [0.8.0] — cơ chế đó dùng ĐÚNG cho
+VDDubb (Live model test trước vì cần unlimited-RPD cho dub video dài), NHƯNG
+SAI với yêu cầu thật của ReadAloud (bro xác nhận trực tiếp 2026-09-16): phải
+LUÔN thử 2 model TTS REST thường trước — tin cậy, nhanh — rồi mới rơi xuống
+2 model Live làm fallback, KHÔNG được trộn lẫn thứ tự bằng trọng số.
 
-Cơ chế giữ NGUYÊN như VDDubb:
+Bug thực tế do thứ tự sai gây ra: `TTS_WEIGHTS` cũ liệt kê 2 model Live với
+trọng số cao hơn (5, 4) đứng TRƯỚC 2 model REST (2, 1) trong dict — mà
+`_build_cycle()` duyệt đúng theo thứ tự khai báo dict đó → mọi round luôn
+vét cạn 2 model Live (76 key) trước, chỉ chạm tới REST sau khi Live hết key.
+Khi Live bị treo/lỗi thật (đúng log Railway [0.8.1]: Live không trả về
+`turn_complete`), toàn bộ time budget (SLOT_TIMEOUT × outer timeout) bị ăn
+hết bởi các slot Live trước khi kịp thử slot REST nào — tin không bao giờ
+được đọc.
+
+Cơ chế MỚI — priority sweep tuần tự, KHÔNG còn trộn theo trọng số:
+  TTS_PRIORITY = [REST-1, REST-2, LIVE-1, LIVE-2]  (đúng thứ tự bro yêu cầu)
+  Mỗi lần `pick_slot()`: LUÔN bắt đầu quét từ REST-1 → nếu còn key rảnh của
+  REST-1 (chưa bị rate-limit/lỗi block) → dùng ngay. Chỉ khi TOÀN BỘ key
+  của REST-1 đều đang bị block mới rơi xuống REST-2, rồi LIVE-1, LIVE-2.
+  Bên trong mỗi model, vẫn round-robin qua các key (con trỏ `_key_idx[model]`
+  lưu riêng từng model, giữ nguyên giữa các lần gọi) để trải đều tải, KHÔNG
+  phải lúc nào cũng bắt đầu từ key đầu tiên.
+
+Cơ chế giữ NGUYÊN như trước (không đổi, không phải nguyên nhân bug):
   - Quota (rpm + interval) theo dõi riêng cho từng cặp (model, key) — SlotState.
-  - Weighted cycle: trộn 4 model TTS theo trọng số (model live/unlimited-rpm
-    ưu tiên cao hơn, model REST rate-limited ưu tiên thấp hơn) × N key, rồi
-    round-robin qua cycle đó → vừa xoay model vừa xoay key, ưu tiên tự nhiên
-    qua trọng số chứ không phải if/else cứng REST-rồi-Live như code cũ.
   - record_failure(): lỗi rate-limit (429/quota) → block TOÀN BỘ model của
-    key đó (60 phút nếu daily quota, hoặc parse "retry in Xs" từ error);
-    lỗi khác → chỉ block đúng slot (model, key) đó 60s.
+    key đó (60 phút nếu daily quota, hoặc parse "retry in Xs" từ error) —
+    ĐÚNG ý bro: chỉ cần chống 429, không phải lý do để bỏ qua cả loạt key
+    khác; lỗi khác (network/timeout) → chỉ block đúng slot (model, key) đó
+    60s rồi được thử lại bình thường.
 """
 
 import asyncio
@@ -33,15 +46,15 @@ from logger import get_logger
 
 log = get_logger("gemini_pool")
 
-# ── TTS model config (giữ đúng 4 model như VDDubb) ─────────────────────────
+# ── TTS model config (giữ đúng 4 model) ────────────────────────────────────
 
 TTS_QUOTA: Dict[str, Dict[str, float]] = {
-    # Unlimited RPM/RPD — không throttle interval
-    "gemini-2.5-flash-native-audio-preview-12-2025": {"rpm": 9999, "interval": 0.0},
-    "gemini-3.1-flash-live-preview":                 {"rpm": 9999, "interval": 0.0},
-    # Rate-limited models: rpm=3, interval=20s
+    # Rate-limited models (REST, thường): rpm=3, interval=20s
     "gemini-2.5-flash-preview-tts":                  {"rpm": 3,    "interval": 20.0},
     "gemini-3.1-flash-tts-preview":                  {"rpm": 3,    "interval": 20.0},
+    # Unlimited RPM/RPD (Live) — không throttle interval
+    "gemini-2.5-flash-native-audio-preview-12-2025": {"rpm": 9999, "interval": 0.0},
+    "gemini-3.1-flash-live-preview":                 {"rpm": 9999, "interval": 0.0},
 }
 
 LIVE_TTS_MODELS: set = {
@@ -49,17 +62,17 @@ LIVE_TTS_MODELS: set = {
     "gemini-3.1-flash-live-preview",
 }
 
-TTS_WEIGHTS: Dict[str, int] = {
-    # Live models — unlimited RPD, ưu tiên trước
-    "gemini-2.5-flash-native-audio-preview-12-2025": 5,
-    "gemini-3.1-flash-live-preview":                 4,
-    # Non-live TTS — fallback khi live fail/hết slot
-    "gemini-2.5-flash-preview-tts":                  2,
-    "gemini-3.1-flash-tts-preview":                  1,
-}
+# [v0.9.0] Thứ tự ưu tiên CỨNG — thay hẳn TTS_WEIGHTS/weighted cycle cũ.
+# Đúng yêu cầu bro: 2 model REST (thường) thử trước theo thứ tự, hết key mới
+# sang model REST kế; hết cả 2 REST mới sang 2 model Live theo đúng thứ tự.
+TTS_PRIORITY: List[str] = [
+    "gemini-2.5-flash-preview-tts",                   # REST 1
+    "gemini-3.1-flash-tts-preview",                   # REST 2
+    "gemini-2.5-flash-native-audio-preview-12-2025",  # Live 1
+    "gemini-3.1-flash-live-preview",                  # Live 2
+]
 
 RETRY_AFTER_ERROR: float = 60.0
-CYCLE_CACHE_TTL: float    = 5.0
 PRUNE_INTERVAL: int       = 45
 
 
@@ -103,18 +116,23 @@ class GeminiPool:
             for ki in range(n_keys)
         }
 
-        self._cycle: List[Tuple[str, int]] = []
-        self._cycle_expires: float = 0.0
-        self._cycle_idx: int = 0
+        # [v0.9.0] Con trỏ round-robin key RIÊNG cho từng model (thay cho
+        # _cycle_idx dùng chung 1 cycle trộn cũ) — persist giữa các lần
+        # pick_slot() để trải đều tải qua các key, nhưng KHÔNG ảnh hưởng thứ
+        # tự ưu tiên model (TTS_PRIORITY luôn được quét từ đầu mỗi lần gọi).
+        self._key_idx: Dict[str, int] = {model: 0 for model in TTS_QUOTA}
 
-        log.info(f"[GeminiPool] keys={len(self._keys)} | tts_models={list(TTS_QUOTA.keys())}")
+        log.info(f"[GeminiPool] keys={len(self._keys)} | tts_priority={TTS_PRIORITY}")
 
     # ── Public API ────────────────────────────────────────────────────────
 
     async def pick_slot(self) -> Optional[Tuple[str, int, str]]:
-        """Trả về (model, key_index, key) rảnh tiếp theo trong weighted
-        cycle, hoặc None nếu không có slot nào rảnh NGAY LÚC NÀY (không
-        chờ — dùng wait_and_pick() nếu cần chờ)."""
+        """Trả về (model, key_index, key) rảnh tiếp theo, LUÔN quét theo
+        đúng thứ tự TTS_PRIORITY (REST trước, Live sau) — không trộn theo
+        trọng số. Trong từng model, round-robin qua key theo con trỏ
+        `_key_idx[model]` để trải tải. Trả None nếu KHÔNG có slot nào rảnh
+        NGAY LÚC NÀY ở bất kỳ model nào (không chờ — dùng wait_and_pick() nếu
+        cần chờ)."""
         if not self._keys:
             return None
 
@@ -122,20 +140,15 @@ class GeminiPool:
         n_keys = len(self._keys)
 
         async with self._lock:
-            self._refresh_cycle(now)
-            cycle = self._cycle
-            if not cycle:
-                return None
-            n = len(cycle)
-            start_idx = self._cycle_idx
-            for attempt in range(n):
-                idx = (start_idx + attempt) % n
-                model, ki = cycle[idx]
-                slot = self._slots.get((model, ki))
-                if slot and slot.can_use(model, now, n_keys):
-                    slot.record_usage(now)
-                    self._cycle_idx = (idx + 1) % n
-                    return model, ki, self._keys[ki]
+            for model in TTS_PRIORITY:
+                start = self._key_idx.get(model, 0)
+                for i in range(n_keys):
+                    ki = (start + i) % n_keys
+                    slot = self._slots.get((model, ki))
+                    if slot and slot.can_use(model, now, n_keys):
+                        slot.record_usage(now)
+                        self._key_idx[model] = (ki + 1) % n_keys
+                        return model, ki, self._keys[ki]
         return None
 
     async def wait_and_pick(self, timeout: float = 5.0) -> Optional[Tuple[str, int, str]]:
@@ -192,7 +205,6 @@ class GeminiPool:
                 s = self._slots.get((model, ki))
                 if s:
                     s.retry_after = float("inf")
-            self._cycle_expires = 0.0
         log.warning(f"[GeminiPool] Model '{model}' bị blacklist (vô hiệu hoá trên mọi key)")
 
     async def prune(self) -> None:
@@ -200,22 +212,6 @@ class GeminiPool:
         async with self._lock:
             for slot in self._slots.values():
                 slot.prune_rpm(now)
-
-    # ── Internal cycle builder ───────────────────────────────────────────
-
-    def _build_cycle(self) -> List[Tuple[str, int]]:
-        cycle: List[Tuple[str, int]] = []
-        for model, weight in TTS_WEIGHTS.items():
-            if weight <= 0:
-                continue
-            for ki in range(len(self._keys)):
-                cycle.extend([(model, ki)] * weight)
-        return cycle
-
-    def _refresh_cycle(self, now: float) -> None:
-        if now > self._cycle_expires:
-            self._cycle = self._build_cycle()
-            self._cycle_expires = now + CYCLE_CACHE_TTL
 
 
 # ── Singleton ────────────────────────────────────────────────────────────

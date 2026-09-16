@@ -245,20 +245,23 @@ class NewsEngine:
         # [v0.8.0] tts.synthesize() tự round-robin model+key qua GeminiPool
         # (core/gemini_pool.py) + fallback gTTS cuối cùng bên trong — không
         # còn if/else REST-rồi-Live cứng ở đây nữa (xem CHANGELOG).
-        # [v0.8.1] 60s→90s: mỗi slot bên trong giờ tự bị chặn ở
-        # SLOT_TIMEOUT=20s (xem core/tts.py) nên 90s ở đây đủ chỗ thử
-        # ~3-4 slot + fallback gTTS trước khi bỏ tin (bug cũ: 60s không đủ
-        # thời gian cho pool cycle qua slot khác khi 1 slot bị treo — xem
-        # CHANGELOG [0.8.1]).
+        # [v0.9.0] 90s→110s: synthesize() giờ tự giới hạn vòng quét
+        # GeminiPool ở GEMINI_POOL_BUDGET=65s (xem core/tts.py) rồi MỚI rơi
+        # xuống gTTS — outer timeout ở đây phải đủ rộng để KHÔNG cắt ngang
+        # đúng lúc nhánh gTTS đang chạy (bug cũ [0.8.1]: outer timeout 90s
+        # từng huỷ NGANG cả synthesize(), khiến nhánh gTTS fallback bên
+        # trong không bao giờ kịp chạy — tin bị bỏ hoàn toàn thay vì đọc
+        # bằng giọng gTTS). 110s = 65s ngân sách Gemini + dư ~45s cho
+        # gTTS network call + decode ffmpeg + biên an toàn.
         try:
             raw_pcm = await asyncio.wait_for(
                 self.tts.synthesize(text_chunk, voice=voice, accent=accent),
-                timeout=90.0,
+                timeout=110.0,
             )
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError as e:
-            raise TTSError(f"TTS timeout (90s): {e}") from e
+            raise TTSError(f"TTS timeout (110s): {e}") from e
         return await pcm_to_pytgcalls(raw_pcm, speed=speed)
 
     # ── Chuẩn bị (TTS đoạn đầu + convert) 1 tin, KHÔNG phát ─────────────

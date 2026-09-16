@@ -1,5 +1,34 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-16 (v0.9.0 — fix round-robin sai thứ tự Live-trước-REST + fallback gTTS bị huỷ ngang)
+
+- [x] Đúng như dự đoán ở mục cuối phần [0.8.1] bên dưới ("nếu thấy pool
+      nghiêng hẳn về live... không phải bug") — HOÁ RA LÀ BUG THẬT: bro
+      report đúng hiện tượng "chime kêu nhưng không đọc, quay lại nhạc"
+      lặp liên tục. Đối chiếu VDDubb gốc xác nhận: `TTS_WEIGHTS` cũ khiến
+      Live LUÔN được vét cạn trước REST — sai hoàn toàn yêu cầu thật của
+      ReadAloud (REST trước, Live fallback). Đã sửa dứt điểm — bỏ hẳn
+      weighted cycle, thay `TTS_PRIORITY` thứ tự cứng. Xem CHANGELOG
+      [0.9.0].
+- [ ] 🔴 QUAN TRỌNG — Deploy [0.9.0], nghe thử vài tin/digest với đủ 76
+      key thật, xem log `[TTS/Pool] model=... key=...` xác nhận LUÔN bắt
+      đầu bằng `gemini-2.5-flash-preview-tts`/`gemini-3.1-flash-tts-preview`
+      (REST) trước khi thấy nhắc tới 2 model Live
+      (`*-native-audio-preview*`/`*-live-preview*`).
+- [ ] 🔴 Xác nhận bản tin được đọc bình thường ngay cả khi vài key REST
+      đầu tiên dính 429 — phải tự chuyển sang key REST khác (không nhảy
+      thẳng qua Live) cho tới khi hết cả 76 key REST của model 1 rồi
+      model 2 mới rơi xuống Live.
+- [ ] 🔴 QUAN TRỌNG — Test tình huống pool bị treo diện rộng (VD tạm thời
+      chặn domain `generativelanguage.googleapis.com` hoặc cố tình dùng
+      key sai để ép fail hàng loạt) — xác nhận bản tin VẪN được đọc bằng
+      gTTS (giọng khác Kore) thay vì bị bỏ hoàn toàn như log cũ.
+- [ ] Đo thử độ trễ thực tế khi có vài chục key REST đầu bị block cùng
+      lúc (429 dồn dập giờ cao điểm) — với `GEMINI_POOL_BUDGET=65s` +
+      `SLOT_TIMEOUT=8s`, ước tính quét được ~8 slot treo thật (worst-case)
+      hoặc hàng chục slot fail nhanh trước khi rơi gTTS; xác nhận con số
+      này chấp nhận được cho trải nghiệm nghe thật.
+
 ## Rà soát 2026-09-16 (v0.8.1 — fix TTS timeout kẹt cứng 1 slot)
 
 - [x] 🔴 QUAN TRỌNG — Deploy v0.8.0, nghe thử vài tin/digest, xem log

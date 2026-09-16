@@ -116,19 +116,20 @@ class NewsDigestBuffer:
         gTTS bên trong, không còn if/else REST-rồi-Live cứng riêng ở đây
         nữa (trước đây cố tình lặp lại logic để tránh đụng NewsEngine —
         giờ cả 2 nơi cùng gọi 1 điểm vào duy nhất là tts.synthesize()).
-        [v0.8.1] 60s→90s: mỗi slot bên trong giờ tự bị chặn ở
-        SLOT_TIMEOUT=20s (xem core/tts.py) nên 90s ở đây đủ chỗ thử
-        ~3-4 slot + fallback gTTS trước khi bỏ tin — đồng bộ đúng với
-        NewsEngine._synth_and_convert() (xem CHANGELOG [0.8.1])."""
+        [v0.9.0] 90s→110s: đồng bộ đúng với NewsEngine._synth_and_convert()
+        — synthesize() tự giới hạn vòng quét GeminiPool ở
+        GEMINI_POOL_BUDGET=65s (core/tts.py) rồi mới rơi xuống gTTS, outer
+        timeout ở đây phải đủ rộng để không huỷ ngang đúng lúc gTTS đang
+        chạy (xem CHANGELOG [0.9.0])."""
         try:
             raw_pcm = await asyncio.wait_for(
                 self.tts.synthesize(text, voice=voice, accent=accent),
-                timeout=90.0,
+                timeout=110.0,
             )
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError as e:
-            raise TTSError(f"TTS timeout (90s) [digest]: {e}") from e
+            raise TTSError(f"TTS timeout (110s) [digest]: {e}") from e
         # speed=1.0 ở bước này — tốc độ THẬT của kênh áp dụng 1 LẦN DUY
         # NHẤT cho toàn bộ audio đã ghép ở _build_and_post(), không áp
         # từng đoạn (atempo lặp nhiều lần từng đoạn ngắn dễ méo tiếng hơn

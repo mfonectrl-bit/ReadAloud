@@ -88,7 +88,7 @@ GEMINI_API_KEYS = _load_gemini_keys()
 # giờ round-robin CẢ 4 model TTS (2 live + 2 REST) LẪN toàn bộ
 # GEMINI_API_KEYS qua core/gemini_pool.py (port từ project "VDDubb"), thay
 # vì cố định 1 model REST + 1 model Live qua 2 biến env này. Model cụ thể
-# hardcode trong gemini_pool.py (TTS_QUOTA/TTS_WEIGHTS) — đổi phải sửa ở
+# hardcode trong gemini_pool.py (TTS_QUOTA/TTS_PRIORITY) — đổi phải sửa ở
 # đó, không đổi được qua env nữa. Giữ lại 2 dòng _env() dưới đây chỉ để
 # không phá .env.example/Railway hiện có (đọc vào nhưng không dùng tới).
 TTS_MODEL       = _env("TTS_MODEL", "gemini-2.5-flash-preview-tts")   # KHÔNG còn dùng — xem ghi chú trên

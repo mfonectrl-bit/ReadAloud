@@ -5,10 +5,14 @@ core/tts.py — Gemini TTS qua GeminiPool (round-robin model + key).
 [v0.8.0] Thay đổi thiết kế: TRƯỚC đây chỉ có đúng 1 model REST (TTS_MODEL)
 + 1 model Live (TTS_LIVE_MODEL) cố định qua env, gọi REST trước rồi mới
 fallback Live nếu fail — KHÔNG round-robin model thật, chỉ round-robin KEY
-(_KeyPool cũ). Theo yêu cầu bro (dựa trên project "VDDubb" đã chạy ổn định
-thật với cơ chế này): giờ dùng core/gemini_pool.py — round-robin CẢ model
-LẪN key theo weighted cycle, có rate-limit tracking riêng từng cặp
-(model, key), tự động fallback tự nhiên qua trọng số thay vì if/else cứng.
+(_KeyPool cũ). Chuyển sang dùng core/gemini_pool.py để round-robin CẢ model
+LẪN key, có rate-limit tracking riêng từng cặp (model, key).
+
+[v0.9.0] core/gemini_pool.py đã bỏ hẳn "weighted cycle" (mix cả 4 model
+theo trọng số, gây bug thứ tự Live-trước-REST — xem CHANGELOG), thay bằng
+priority sweep tuần tự đúng yêu cầu: 2 model REST thử hết key trước, hết
+mới rơi xuống 2 model Live. `synthesize()` ở dưới không đổi cách gọi
+`pick_slot()`/`record_failure()` — chỉ bản thân pool đổi thứ tự trả về.
 
 Luồng synthesize():
   1. Xin 1 slot (model, key) từ GeminiPool (chờ tối đa 5s nếu chưa có slot
@@ -46,13 +50,29 @@ log = get_logger("tts")
 # _call_live() không có timeout nào cả, _call_rest() có timeout=60s BẰNG
 # ĐÚNG outer timeout cũ ở news_engine.py/news_digest.py → 1 slot treo
 # (network chậm/key có vấn đề) chiếm trọn budget, synthesize() không bao
-# giờ kịp cycle sang slot khác (xem CHANGELOG [0.8.1] — log thật Railway
-# xác nhận: không có dòng "[TTS/Pool] ... fail" nào xuất hiện trước khi
-# "TTS timeout (60s)" nổ ra ở news_engine.py, nghĩa là kẹt ở ĐÚNG slot
-# đầu tiên suốt 60s, chưa từng thử slot thứ 2). Đã chốt với bro: 20s/slot
-# (~3 slot thử được trong outer timeout 90s mới, xem news_engine.py/
-# news_digest.py).
-SLOT_TIMEOUT = 20.0
+# giờ kịp cycle sang slot khác.
+#
+# [v0.9.0] 20s → 8s. Bro chỉ ra đúng: 429/lỗi HTTP thật trả về gần như NGAY
+# LẬP TỨC (dưới 1-2s) — SLOT_TIMEOUT không có tác dụng "chống 429" (429 tự
+# fail nhanh, không cần timeout mới bắt được), nó CHỈ có tác dụng chặn
+# trường hợp treo mạng/Live không trả turn_complete. Để 20s quá lớn cho
+# việc đó — với hàng chục/hàng trăm key cần quét qua khi 1 model bị lỗi
+# hàng loạt, mỗi lần treo tốn 20s làm budget cạn sau vài slot, không bao
+# giờ quét hết nổi 1 model 76 key. 8s vẫn đủ rộng rãi cho 1 call REST/Live
+# bình thường (thực tế ~1-3s) nhưng cắt treo nhanh hơn nhiều để còn thời
+# gian thử các key/model khác.
+SLOT_TIMEOUT = 8.0
+
+# [v0.9.0] Ngân sách thời gian NỘI BỘ cho toàn bộ vòng lặp quét GeminiPool
+# (tất cả các slot, mọi model/key) — tách riêng khỏi outer timeout ở
+# news_engine.py/news_digest.py. Lý do cần cái này: nếu vòng lặp cứ chạy
+# tới khi outer timeout (asyncio.wait_for ở caller) huỷ NGANG synthesize(),
+# thì fallback gTTS bên trong hàm này (dưới) KHÔNG BAO GIỜ kịp chạy — toàn
+# bộ coroutine (kể cả nhánh gTTS) bị cancel cùng lúc. Đặt trần nội bộ thấp
+# hơn outer timeout một khoảng an toàn để LUÔN dừng vòng Gemini đúng lúc,
+# nhường thời gian còn lại cho gTTS + decode ffmpeg chạy trọn vẹn trước khi
+# outer timeout kịp bắn.
+GEMINI_POOL_BUDGET = 65.0
 
 _GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
@@ -227,13 +247,23 @@ class GeminiTTS:
         key), fallback gTTS nếu pool cạn slot. Trả PCM s16le mono @
         TTS_SAMPLE_RATE, sẵn sàng đưa vào pcm_to_pytgcalls()."""
         voice = voice or self.voice
+        # Trần cứng số lần thử — chỉ để chặn vòng lặp chạy vô hạn nếu có bug
+        # logic khác (không phải cơ chế chính); cơ chế chính giới hạn thời
+        # gian là GEMINI_POOL_BUDGET ở dưới.
         max_attempts = len(TTS_QUOTA) * max(len(self.api_keys), 1)
 
+        start_time = asyncio.get_event_loop().time()
         slot = await self._pool.wait_and_pick(timeout=5.0)
         attempts = 0
         last_err: Optional[Exception] = None
 
         while slot is not None and attempts < max_attempts:
+            if asyncio.get_event_loop().time() - start_time >= GEMINI_POOL_BUDGET:
+                log.warning(
+                    f"[TTS/Pool] Hết ngân sách {GEMINI_POOL_BUDGET:.0f}s quét GeminiPool "
+                    f"(đã thử {attempts} slot, last_err={last_err}) → dừng sớm, fallback gTTS."
+                )
+                break
             model, ki, key = slot
             attempts += 1
             try:

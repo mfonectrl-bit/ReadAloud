@@ -1,7 +1,39 @@
 # PROJECT STATE — News Voice Bot
 
 **Last updated:** 2026-09-16
-**Current version:** v0.8.1 — Sau khi deploy [0.8.0], log Railway thật
+**Current version:** v0.9.0 — Bro báo bản tin liên tục KHÔNG đọc được:
+nhạc nền phát xong, chime báo tin tới, nhưng không TTS, quay lại nhạc —
+lặp lại liên tục. Đối chiếu code + project "VDDubb" gốc (bro gửi lại để
+tham khảo), xác nhận 2 nguyên nhân: (1) `core/gemini_pool.py` [0.8.0] port
+nguyên "weighted cycle" từ VDDubb — 2 model Live trọng số cao hơn (5,4)
+đứng TRƯỚC 2 model REST (2,1) trong dict `TTS_WEIGHTS`, khiến round-robin
+LUÔN vét cạn Live (76 key) trước REST, ngược hẳn yêu cầu thật của
+ReadAloud (REST phải thử trước, Live chỉ là fallback) — khi Live treo/lỗi
+thật, toàn bộ budget bị ăn hết trước khi chạm được tới REST; (2)
+`SLOT_TIMEOUT=20s` × outer timeout `90s` quá hẹp, khiến khi cả pool treo
+diện rộng, `asyncio.wait_for(...,90s)` ở `news_engine.py`/`news_digest.py`
+huỷ NGANG cả `synthesize()` — kể cả nhánh fallback gTTS bên trong cũng bị
+huỷ theo, tin bị bỏ hoàn toàn thay vì đọc bằng gTTS. Đã sửa: viết lại
+`core/gemini_pool.py` — bỏ hẳn weighted cycle, thay bằng `TTS_PRIORITY`
+(danh sách thứ tự cứng REST-1→REST-2→Live-1→Live-2), `pick_slot()` LUÔN
+quét từ đầu danh sách mỗi lần gọi, round-robin key riêng từng model để
+trải tải; `core/tts.py` — `SLOT_TIMEOUT` 20s→8s (429 fail nhanh không cần
+timeout lớn, timeout lớn chỉ có hại khi cần quét nhiều key), thêm
+`GEMINI_POOL_BUDGET=65s` (ngân sách nội bộ, tách khỏi outer timeout, đảm
+bảo LUÔN nhường thời gian cho gTTS chạy trước khi outer timeout huỷ);
+`news_engine.py`/`news_digest.py` — outer timeout 90s→110s cho khớp.
+Verify: `py_compile`+AST toàn bộ 5 file PASS; unit test độc lập
+`GeminiPool.pick_slot()` (thứ tự vét cạn đúng, key rotation đúng, 429
+block đúng phạm vi); test end-to-end `synthesize()` mock (case fail nhanh
+→ đúng thứ tự REST→Live→gTTS, ~0s; case treo toàn bộ → vẫn rơi được gTTS,
+không mất tin). 🔴 Chưa test mạng Gemini/Telegram/pytgcalls thật (ngoài
+whitelist sandbox) — cần bro deploy Railway nghe thử với 76 key thật, xem
+log `[TTS/Pool]` luôn bắt đầu bằng 2 model REST trước khi tới Live. Xem
+CHANGELOG [0.9.0].
+
+---
+
+**Trước đó (v0.8.1):** — Sau khi deploy [0.8.0], log Railway thật
 cho thấy TTS timeout (60s) lặp lại nhiều lần, gây gián đoạn live (nhạc
 nền phát xong không đọc tiếp, chime nhưng im lặng, đọc cụt). Xác nhận từ
 log: `synthesize()` [0.8.0] không có timeout riêng cho từng lần thử 1
