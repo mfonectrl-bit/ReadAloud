@@ -41,7 +41,6 @@ Output: luôn trả PCM s16le mono theo config.TTS_SAMPLE_RATE.
 import asyncio
 import base64
 import functools
-import random
 import time
 from typing import Optional
 
@@ -55,19 +54,16 @@ from logger import get_logger
 
 log = get_logger("tts")
 
-# [v0.9.2] Timeout 1 lần gọi REST — y hệt TTS_TIMEOUT_SEC của VDDubb.
-REST_ATTEMPT_TIMEOUT = 60.0
+# [v0.9.6] Timeout 1 lần gọi — đủ cho TTS thành công (~15–25s log thật),
+# fail nhanh khi Live treo thay vì 60s/key như trước.
+REST_ATTEMPT_TIMEOUT = 35.0
+LIVE_ATTEMPT_TIMEOUT = 35.0
 
-# [v0.9.2] Trần tổng cho CẢ lượt synthesize() (mọi model/key cộng lại) —
-# y hệt GEMINI_TTS_MAX_WAIT của VDDubb. Đây là trần an toàn cuối cùng —
-# nếu chạm tới, log RÕ RÀNG (bro yêu cầu điểm 3) rồi raise TTSError, KHÔNG
-# âm thầm treo.
-TTS_MAX_WAIT = 300.0
+# Trần tổng 1 lượt synthesize — cho phép vét nhiều key trước khi bỏ cuộc.
+TTS_MAX_WAIT = 600.0
 
-# [v0.9.2] Backoff ngẫu nhiên giữa các lần fail — y hệt số VDDubb đang
-# chạy thật, tránh hammer Gemini liên tục (gây 429 mới) mà cũng không tốn
-# thời gian chờ cố định như bản cũ.
-_BACKOFF_MIN, _BACKOFF_MAX = 0.3, 1.5
+# [v0.9.6] Delay cố định ~2s giữa 2 lần thử key (tránh 429, không chờ 60s).
+KEY_SWITCH_DELAY = 2.0
 
 _GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
@@ -216,8 +212,8 @@ class GeminiTTS:
         nền tạm sau N lần fail liên tiếp."""
         voice = voice or self.voice
         n_keys = max(len(self.api_keys), 1)
-        # [v0.9.2] Công thức y hệt VDDubb: min(max(n_keys*4, 12), 20).
-        max_fails_per_model = min(max(n_keys * 4, 12), 20)
+        # [v0.9.6] Vét ĐỦ mọi key của model hiện tại rồi mới sang model kế.
+        max_fails_per_model = n_keys
 
         deadline = time.time() + TTS_MAX_WAIT
         current_model: Optional[str] = None
@@ -225,7 +221,7 @@ class GeminiTTS:
         last_err: Optional[Exception] = None
         attempts = 0
 
-        # Lần pick đầu tiên: quét từ đầu TTS_PRIORITY (chưa khoá model nào).
+        # Lần pick đầu: quét TTS_PRIORITY từ đầu.
         slot = await self._pool.wait_and_pick(timeout=5.0)
         if slot:
             current_model = slot[0]
@@ -236,7 +232,8 @@ class GeminiTTS:
             remaining = deadline - time.time()
             if remaining <= 2.0:
                 break
-            per_attempt_timeout = min(REST_ATTEMPT_TIMEOUT, remaining - 1.0)
+            base_timeout = LIVE_ATTEMPT_TIMEOUT if model in LIVE_TTS_MODELS else REST_ATTEMPT_TIMEOUT
+            per_attempt_timeout = min(base_timeout, remaining - 1.0)
 
             try:
                 if model in LIVE_TTS_MODELS:
@@ -245,8 +242,6 @@ class GeminiTTS:
                         timeout=per_attempt_timeout,
                     )
                 else:
-                    # [v0.9.5] REST TTS đọc NGUYÊN text — không ghép instruction
-                    # accent (model sẽ đọc thành tiếng). Accent chỉ áp qua voice.
                     pcm = await asyncio.wait_for(
                         self._call_rest(text_chunk, voice, model, key),
                         timeout=per_attempt_timeout,
@@ -271,26 +266,35 @@ class GeminiTTS:
                 fail_counter[0] += 1
             fails_on_current_model += 1
 
-            # [v0.9.2] Đủ ngưỡng fail trên model hiện tại → chuyển model kế
-            # trong TTS_PRIORITY (y hệt cơ chế VDDubb, đặt ở tts.py chứ
-            # không phải trong pool).
+            # [v0.9.6] Đủ n_keys fail trên model → model kế trong TTS_PRIORITY.
             if fails_on_current_model >= max_fails_per_model:
                 nxt = next_model_in_chain(model)
                 if nxt:
                     log.warning(
-                        f"[TTS/Pool] model={model} fail {fails_on_current_model} lần liên tiếp "
-                        f"→ chuyển sang model kế: {nxt}"
+                        f"[TTS/Pool] model={model} đã thử {fails_on_current_model}/{n_keys} key fail "
+                        f"→ chuyển model kế: {nxt}"
                     )
                     current_model = nxt
                     fails_on_current_model = 0
                 else:
-                    log.warning(f"[TTS/Pool] model={model} fail {fails_on_current_model} lần, "
-                                f"đã là model cuối trong chain — không còn model để chuyển.")
+                    log.warning(
+                        f"[TTS/Pool] model={model} đã thử {fails_on_current_model} key, "
+                        f"hết chain — không còn model."
+                    )
+                    break
 
-            # Backoff ngẫu nhiên trước khi thử slot kế — y hệt VDDubb.
-            await asyncio.sleep(random.uniform(_BACKOFF_MIN, _BACKOFF_MAX))
+            # [v0.9.6] Delay 2s rồi thử key kế (tránh 429, không chờ 60s).
+            await asyncio.sleep(KEY_SWITCH_DELAY)
             slot = await self._pool.wait_and_pick(timeout=5.0, locked_model=current_model)
+            if slot is None and current_model:
+                # Hết slot model hiện tại (key đang block ngắn) → thử model kế.
+                nxt = next_model_in_chain(current_model)
+                if nxt:
+                    log.warning(f"[TTS/Pool] model={current_model} cạn slot → {nxt}")
+                    current_model = nxt
+                    fails_on_current_model = 0
+                    slot = await self._pool.wait_and_pick(timeout=5.0, locked_model=current_model)
 
         log.warning(f"[TTS/Pool] Hết deadline {TTS_MAX_WAIT:.0f}s hoặc cạn slot "
-                    f"(đã thử {attempts} lần, last_err={last_err}) → hết cách, bỏ qua tin này.")
+                    f"(đã thử {attempts} lần, last_err={last_err}) → hết cách.")
         raise TTSError(f"Toàn bộ Gemini pool (4 model) đều fail trong {TTS_MAX_WAIT:.0f}s. Lỗi cuối: {last_err}")

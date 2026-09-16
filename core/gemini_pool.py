@@ -87,7 +87,9 @@ def next_model_in_chain(model: str) -> Optional[str]:
         return TTS_PRIORITY[idx + 1]
     return None
 
-RETRY_AFTER_ERROR: float = 60.0
+RETRY_AFTER_ERROR: float = 60.0   # block khi 429/quota
+# [v0.9.6] Fail thường (timeout/network): chỉ block slot ngắn rồi cho thử key khác.
+RETRY_AFTER_TRANSIENT: float = 2.0
 PRUNE_INTERVAL: int       = 45
 
 # [v0.9.1] Fix bug thực tế 16/09/2026: khi 1 model REST bị outage thật (mọi
@@ -214,23 +216,27 @@ class GeminiPool:
     async def record_failure(self, model: str, ki: int, is_rate_limit: bool = False, error_str: str = "") -> None:
         now = time.time()
 
-        # Parse retry delay từ error message
-        retry_seconds = RETRY_AFTER_ERROR  # default 60s
-        if is_rate_limit and error_str:
-            if "per_day" in error_str.lower() or "perday" in error_str.lower() or "requests per day" in error_str.lower():
-                retry_seconds = 3600.0  # 60 phút — Gemini release quota sớm hơn RPD thực tế
-                log.warning(f"[GeminiPool] Daily quota exhausted model={model} key_idx={ki} → block 60min (auto-release)")
-            else:
-                import re as _re
-                m = _re.search(r"retry[^\d]*(\d+(?:\.\d+)?)\s*s", error_str, _re.IGNORECASE)
-                if m:
-                    retry_seconds = max(float(m.group(1)) + 5, RETRY_AFTER_ERROR)
+        # [v0.9.6] 429/quota → block dài; timeout/lỗi thường → block ngắn 2s
+        # (chỉ tránh đụng lại đúng slot ngay, vẫn thử key khác liền).
+        if is_rate_limit:
+            retry_seconds = RETRY_AFTER_ERROR
+            if error_str:
+                low = error_str.lower()
+                if "per_day" in low or "perday" in low or "requests per day" in low:
+                    retry_seconds = 3600.0
+                    log.warning(f"[GeminiPool] Daily quota exhausted model={model} key_idx={ki} → block 60min")
+                else:
+                    import re as _re
+                    m = _re.search(r"retry[^\d]*(\d+(?:\.\d+)?)\s*s", error_str, _re.IGNORECASE)
+                    if m:
+                        retry_seconds = max(float(m.group(1)) + 5, RETRY_AFTER_ERROR)
+        else:
+            retry_seconds = RETRY_AFTER_TRANSIENT
 
         retry_until = now + retry_seconds
         async with self._lock:
             if is_rate_limit:
-                # 429/quota thường tính theo KEY, không riêng model → block
-                # toàn bộ model TTS của key đó.
+                # 429 tính theo KEY → block mọi model TTS của key đó.
                 for _m in TTS_QUOTA:
                     s = self._slots.get((_m, ki))
                     if s:
@@ -240,23 +246,10 @@ class GeminiPool:
                 if slot:
                     slot.retry_after = retry_until
 
-            # [v0.9.1] Đếm dồn fail liên tiếp trên model này (bất kể
-            # rate-limit hay lỗi khác, bất kể key nào) — chạm ngưỡng thì
-            # block toàn bộ model (mọi key) để sweep rớt xuống model kế
-            # thay vì phải vét cạn hàng chục/hàng trăm key.
+            # Streak chỉ để log/observe — KHÔNG block cả model (tts.py vét
+            # đủ n_keys rồi mới next_model_in_chain).
             streak = self._model_fail_streak.get(model, 0) + 1
             self._model_fail_streak[model] = streak
-            if streak >= MAX_CONSECUTIVE_FAIL_PER_MODEL:
-                for ki2 in range(len(self._keys)):
-                    s = self._slots.get((model, ki2))
-                    if s:
-                        s.retry_after = max(s.retry_after, retry_until)
-                self._model_fail_streak[model] = 0
-                log.warning(
-                    f"[GeminiPool] model={model} fail {streak} lần liên tiếp "
-                    f"→ block TOÀN BỘ model {RETRY_AFTER_ERROR:.0f}s, sweep "
-                    f"chuyển sang model kế."
-                )
 
     async def blacklist_model(self, model: str) -> None:
         """Vô hiệu hoá vĩnh viễn 1 model (VD: failed_precondition / region

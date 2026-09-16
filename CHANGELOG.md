@@ -2,6 +2,31 @@
 
 ---
 
+## [0.9.6] — 2026-09-16 — Fix round-robin TTS: delay 2s/key, vét đủ key rồi mới model kế
+
+### Bug (log Railway)
+Mỗi lần thử Live treo **60s** mới timeout → key kế (SouA → sUFY → u3Ak).
+`max_fails` cap 20 → chưa hết 76 key đã có thể nhảy model.
+Fail thường vẫn block slot 60s.
+
+### Yêu cầu bro
+- Delay ~2s giữa 2 lần thử key (tránh 429, không cần 60s).
+- Vét đủ 76 key của model hiện tại → model kế → … → hết mới báo lỗi.
+
+### Đã sửa
+**core/tts.py**
+- `KEY_SWITCH_DELAY = 2.0`
+- `LIVE/REST_ATTEMPT_TIMEOUT = 35s` (đủ TTS thành công ~15–25s, fail nhanh hơn 60s)
+- `max_fails_per_model = n_keys` (vét đủ key)
+- `TTS_MAX_WAIT = 600s`
+
+**core/gemini_pool.py**
+- Fail thường (timeout): block slot **2s** (`RETRY_AFTER_TRANSIENT`)
+- 429/quota: vẫn block dài
+- Bỏ block cả model khi streak=20 (tts.py điều khiển chuyển model)
+
+---
+
 ## [0.9.5] — 2026-09-16 — Fix AI đọc instruction accent + ba lăng nhăng (digest/live)
 
 ### Bug
