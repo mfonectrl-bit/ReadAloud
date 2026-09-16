@@ -2,6 +2,21 @@
 
 ---
 
+## [0.9.18] — 2026-09-16 — Chống OOM (Railway ~1GB)
+
+### Nguyên nhân (log)
+- Convert nhạc URL 50–120MB → WAV 48k stereo + vol_* trùng → peak RAM
+- Digest atempo **cả khối** PCM ~100MB → `pcm_to_pytgcalls in: 101MB`
+- Cache disk 300MB + nhiều bản WAV
+
+### Đã sửa
+1. **Cache nhạc** 300→**80MB**; bỏ file nén >**12MB**
+2. **Cắt bài** max **180s** khi convert
+3. **Bake volume** lúc convert — không tạo thêm `vol_*.wav`
+4. Digest: speed **từng chunk**, `del` + `gc` sau encode MP3
+
+---
+
 ## [0.9.17] — 2026-09-16 — Audit tính năng + dọn code thừa
 
 ### Checklist tính năng (static / log)

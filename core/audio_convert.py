@@ -81,10 +81,10 @@ async def pcm_to_pytgcalls(raw_pcm: bytes, src_rate: int = 0, src_channels: int 
         log.error(f"Lỗi pcm_to_pytgcalls: {e}")
         raise
     
-async def convert_file_to_wav48k(input_path: str, output_path: str, volume: float = 1.0) -> bool:
-    """Chuyển đổi file audio sang WAV PYTGCALLS_RATE/Stereo kèm đo đạc thời gian và dung lượng output thực tế."""
+async def convert_file_to_wav48k(input_path: str, output_path: str,
+                                   volume: float = 1.0, max_seconds: float = 0) -> bool:
+    """Convert audio → WAV 48k stereo. max_seconds>0: cắt độ dài (giảm RAM/disk)."""
     filters = []
-    
     if volume and volume != 1.0:
         filters.append("highpass=f=60")
         filters.append(f"volume={volume}")
@@ -95,14 +95,18 @@ async def convert_file_to_wav48k(input_path: str, output_path: str, volume: floa
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-i", input_path,
+    ]
+    if max_seconds and max_seconds > 0:
+        cmd += ["-t", str(max_seconds)]
+    cmd += [
         "-af", ",".join(filters),
         "-resampler", "soxr",
         "-precision", "28",
         "-cheby", "1",
-        "-ar", str(PYTGCALLS_RATE), 
+        "-ar", str(PYTGCALLS_RATE),
         "-ac", str(PYTGCALLS_CHANNELS),
         "-f", "wav",
-        output_path
+        output_path,
     ]
 
     t0 = time.perf_counter()

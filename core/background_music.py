@@ -61,7 +61,8 @@ _AUDIO_EXTS = (".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".opus")
 _CACHE_DIR = "/tmp/bgmusic_cache"
 _DOWNLOAD_TIMEOUT = 30   # giây — nhạc/quảng cáo thường vài MB, không cần lâu hơn
 _TELEGRAM_SCAN_LIMIT = 500   # quét tối đa bấy nhiêu tin gần nhất trong kênh nhạc
-_MAX_CACHE_SIZE_MB = 300   # Giới hạn dung lượng tối đa cho thư mục cache nhạc nền
+_MAX_CACHE_SIZE_MB = 80    # [v0.9.18] Giảm 300→80MB — tránh OOM Railway ~1GB
+_MAX_DOWNLOAD_BYTES = 12 * 1024 * 1024  # Bỏ qua file nén >12MB (WAV 48k stereo sẽ ~3–4×)
 # [v0.6.4] Bắt link nhạc dán trong nội dung tin — flexible, không ép format:
 # khớp mọi chuỗi bắt đầu http(s):// tới khi gặp khoảng trắng/xuống dòng.
 _URL_RE = re.compile(r"https?://\S+")
@@ -305,21 +306,49 @@ class BackgroundMusicLibrary:
         raw_dest = os.path.join(_CACHE_DIR, f"{cache_key}_raw{ext}")
         try:
             os.makedirs(_CACHE_DIR, exist_ok=True)
-            resp = await asyncio.to_thread(requests.get, url, timeout=_DOWNLOAD_TIMEOUT)
+            resp = await asyncio.to_thread(requests.get, url, timeout=_DOWNLOAD_TIMEOUT, stream=True)
             resp.raise_for_status()
+            cl = resp.headers.get("Content-Length")
+            if cl and int(cl) > _MAX_DOWNLOAD_BYTES:
+                log.warning(f"[BackgroundMusic] Bỏ link nhạc quá lớn ({int(cl)//(1024*1024)}MB > "
+                            f"{_MAX_DOWNLOAD_BYTES//(1024*1024)}MB): {url[:80]}")
+                return None
+            buf = bytearray()
+            for chunk in resp.iter_content(chunk_size=256 * 1024):
+                if not chunk:
+                    continue
+                buf.extend(chunk)
+                if len(buf) > _MAX_DOWNLOAD_BYTES:
+                    log.warning(f"[BackgroundMusic] Bỏ link nhạc vượt {_MAX_DOWNLOAD_BYTES//(1024*1024)}MB: {url[:80]}")
+                    return None
             with open(raw_dest, "wb") as f:
-                f.write(resp.content)
+                f.write(buf)
+            del buf
         except Exception as e:
             log.warning(f"[BackgroundMusic] Không tải được link nhạc '{url}': {e}")
             return None
         return await self._finish_convert(raw_dest, cache_key)
 
     async def _finish_convert(self, raw_path: str, cache_key: str) -> Optional[str]:
-        """Convert file raw -> WAV chuẩn theo PYTGCALLS_RATE (ffmpeg).
-        cache_key: tiền tố file cache, VD "tg_123" (tin nhắn kênh) hoặc
-        "url_ab12cd34..." (link nhạc, hash của URL)."""
+        """Convert raw -> WAV 48k + volume (1 lần) — tránh tạo thêm vol_*.wav."""
+        # [v0.9.18] Chặn raw quá lớn trước convert (Telegram document).
+        try:
+            if os.path.getsize(raw_path) > _MAX_DOWNLOAD_BYTES:
+                log.warning(f"[BackgroundMusic] Bỏ file raw quá lớn "
+                            f"({os.path.getsize(raw_path)//(1024*1024)}MB): {cache_key}")
+                try:
+                    os.remove(raw_path)
+                except OSError:
+                    pass
+                return None
+        except OSError:
+            pass
+
+        from config import BGMUSIC_VOLUME
         wav_dest = os.path.join(_CACHE_DIR, f"{cache_key}_converted.wav")
-        ok = await convert_file_to_wav48k(raw_path, wav_dest)
+        # max_seconds=180 — cắt bài quá dài, giảm RAM/disk WAV 48k stereo
+        ok = await convert_file_to_wav48k(
+            raw_path, wav_dest, volume=BGMUSIC_VOLUME, max_seconds=180)
 
         if os.path.exists(raw_path):
             try:
@@ -328,8 +357,8 @@ class BackgroundMusicLibrary:
                 pass
 
         if ok and os.path.exists(wav_dest):
-            log.info(f"[BackgroundMusic] Đã convert nhạc ({cache_key}) -> WAV {PYTGCALLS_RATE // 1000}kHz.")
-            # Dọn dẹp tự động nếu tổng folder vượt ngưỡng 500MB
+            log.info(f"[BackgroundMusic] Đã convert nhạc ({cache_key}) -> WAV "
+                     f"{PYTGCALLS_RATE // 1000}kHz vol={BGMUSIC_VOLUME}.")
             self._check_and_cleanup_cache()
             return wav_dest
         return None

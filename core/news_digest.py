@@ -114,8 +114,10 @@ class NewsDigestBuffer:
         # Chạy nền — KHÔNG chặn handle_new_message()/luồng đọc live đang chạy.
         self._flush_task = asyncio.create_task(self._build_and_post(batch))
 
-    async def _synth_digest_chunk(self, text: str, voice: str, accent: str) -> bytes:
-        """TTS 1 đoạn — timeout 300s đồng bộ live (tts.synthesize TTS_MAX_WAIT)."""
+    async def _synth_digest_chunk(self, text: str, voice: str, accent: str,
+                                    speed: float = 1.0) -> bytes:
+        """TTS 1 đoạn. [v0.9.18] Áp speed ngay từng chunk — tránh atempo
+        cả khối PCM khổng lồ (OOM)."""
         try:
             raw_pcm = await asyncio.wait_for(
                 self.tts.synthesize(text, voice=voice, accent=accent),
@@ -125,8 +127,7 @@ class NewsDigestBuffer:
             raise
         except asyncio.TimeoutError as e:
             raise TTSError(f"TTS timeout (300s) [digest]: {e}") from e
-        # speed=1.0 — tốc độ kênh áp 1 LẦN cho cả khối ở _build_and_post().
-        return await pcm_to_pytgcalls(raw_pcm, speed=1.0)
+        return await pcm_to_pytgcalls(raw_pcm, speed=speed)
 
     @staticmethod
     def _build_caption(count: int, start_ts: float, end_ts: float) -> str:
@@ -197,7 +198,7 @@ class NewsDigestBuffer:
                     last_err = None
                     for attempt in range(2):
                         try:
-                            pcm = await self._synth_digest_chunk(tts_text, voice, accent)
+                            pcm = await self._synth_digest_chunk(tts_text, voice, accent, speed=speed)
                             return item_slot, c_idx, pcm, None
                         except (TTSError, AudioConvertError) as e:
                             last_err = e
@@ -239,7 +240,7 @@ class NewsDigestBuffer:
 
             # Câu giới thiệu cuối audio (chime tách) — lỗi thì bỏ, không huỷ lô.
             try:
-                closing_pcm = await self._synth_digest_chunk(_NEWSREADER_INSTRUCTION, voice, accent)
+                closing_pcm = await self._synth_digest_chunk(_NEWSREADER_INSTRUCTION, voice, accent, speed=speed)
                 segments.append(closing_pcm)
             except (TTSError, AudioConvertError) as e:
                 log.warning(f"[{self.channel_id}] [digest] Lỗi TTS câu kết — bỏ qua: {e}")
@@ -249,16 +250,13 @@ class NewsDigestBuffer:
             for seg in segments[1:]:
                 combined += chime + seg
 
-            if abs(speed - 1.0) >= 0.02:
-                # Áp speed 1 LẦN cho cả khối đã ghép — cùng cơ chế atempo
-                # trong pcm_to_pytgcalls(), tái dùng luôn hàm này với
-                # PCM giả lập "đầu vào đã ở PYTGCALLS_RATE" để khỏi phải
-                # viết lại logic atempo riêng.
-                combined = await pcm_to_pytgcalls(
-                    combined, src_rate=PYTGCALLS_RATE, src_channels=PYTGCALLS_CHANNELS, speed=speed)
-
+            # [v0.9.18] Speed đã áp từng chunk — không atempo cả khối (OOM).
             duration_s = len(combined) // (PYTGCALLS_RATE * _BYTES_PER_SAMPLE_FRAME)
             mp3_bytes = await pcm_to_mp3(combined)
+            # Giải phóng PCM lớn trước khi upload
+            del combined, segments
+            import gc
+            gc.collect()
 
             start_ts = kept_items[0]["arrived_at"]
             end_ts = kept_items[-1]["arrived_at"]
@@ -266,6 +264,8 @@ class NewsDigestBuffer:
             list_message = self._build_list_message(kept_items, start_ts, end_ts)
 
             await self._post_to_channel(mp3_bytes, duration_s, caption, list_message)
+            del mp3_bytes
+            gc.collect()
             log.info(f"[{self.channel_id}] [digest] Đã đăng bản audio tổng hợp {len(kept_items)} tin "
                      f"({len(mp3_bytes)} bytes MP3).")
         except asyncio.CancelledError:

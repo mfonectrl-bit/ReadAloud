@@ -365,6 +365,9 @@ class VoiceManager:
         """
         if volume is None or volume == 1.0:
             return file_path
+        # [v0.9.18] File *_converted.wav đã bake volume lúc convert nhạc nền.
+        if file_path.endswith("_converted.wav") and "bgmusic_cache" in file_path:
+            return file_path
         try:
             os.makedirs(_BGMUSIC_VOLUME_CACHE_DIR, exist_ok=True)
             key = hashlib.sha1(f"{file_path}|{volume}".encode()).hexdigest()[:16]
