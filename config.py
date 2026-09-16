@@ -96,8 +96,9 @@ TTS_VOICE       = _env("TTS_VOICE", "Kore")
 TTS_LIVE_MODEL  = _env("TTS_LIVE_MODEL", "gemini-3.1-flash-live-preview")  # KHÔNG còn dùng — xem ghi chú trên
 TTS_SAMPLE_RATE = _env_int("TTS_SAMPLE_RATE", 24000)   # Gemini TTS trả PCM 24kHz mono s16le
 
-# Giới hạn ký tự / lần gọi TTS — bài dài phải chia đoạn (xem core/tts.py).
-TTS_MAX_CHARS_PER_CALL = _env_int("TTS_MAX_CHARS_PER_CALL", 1800)
+# [v0.9.14] Chunk ngắn giống tinh thần segment VDDubb — REST/Live ổn định,
+# ít timeout. Bài dài bị chia nhiều đoạn rồi ghép PCM.
+TTS_MAX_CHARS_PER_CALL = _env_int("TTS_MAX_CHARS_PER_CALL", 500)
 
 # 30 giọng Gemini TTS (prebuilt voice, xem ai.google.dev/gemini-api/docs/
 # speech-generation) — cùng danh sách áp dụng cho cả TTS 1 chiều lẫn Live

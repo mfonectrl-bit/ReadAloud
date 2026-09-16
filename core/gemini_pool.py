@@ -67,21 +67,17 @@ LIVE_TTS_MODELS: set = {
 LIVE_MAX_CONCURRENT = 6
 LIVE_SEMAPHORE = asyncio.Semaphore(LIVE_MAX_CONCURRENT)
 
-# [v0.9.13] Fail liên tiếp trên Live → chuyển model sớm (không vét 76 key × 15s).
-LIVE_MAX_FAILS_BEFORE_SWITCH = 8
-REST_MAX_FAILS_BEFORE_SWITCH = 12
+# [v0.9.14] Failover sớm — REST/Live không đốt quá nhiều key khi model treo.
+LIVE_MAX_FAILS_BEFORE_SWITCH = 4
+REST_MAX_FAILS_BEFORE_SWITCH = 6
 
-# [v0.9.0] Thứ tự ưu tiên CỨNG — thay hẳn TTS_WEIGHTS/weighted cycle cũ.
-# Đúng yêu cầu bro: 2 model REST (thường) thử trước theo thứ tự, hết key mới
-# sang model REST kế; hết cả 2 REST mới sang 2 model Live theo đúng thứ tự.
-# [v0.9.1] Đổi thứ tự 2 model Live theo yêu cầu bro: Live-3.1 thử trước
-# Live-2.5-native-audio (trước đây ngược lại) — không ảnh hưởng 2 model REST.
+# [v0.9.14] REST trước — tin dài ổn định (Live fallback khi REST fail).
+# VDDubb Live mượt vì segment ngắn; ReadAloud đọc cả bản tin → REST tin cậy hơn.
 TTS_PRIORITY: List[str] = [
+    "gemini-3.1-flash-tts-preview",                   # REST 1
+    "gemini-2.5-flash-preview-tts",                   # REST 2
     "gemini-3.1-flash-live-preview",                  # Live 1
     "gemini-2.5-flash-native-audio-preview-12-2025",  # Live 2
-    "gemini-3.1-flash-tts-preview",                   # REST 1    
-    "gemini-2.5-flash-preview-tts",                   # REST 2
-
 ]
 
 

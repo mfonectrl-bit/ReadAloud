@@ -61,16 +61,15 @@ from logger import get_logger
 
 log = get_logger("tts")
 
-# [v0.9.10] Timeout 1 lần gọi = thời gian CHỜ API trả lời (không phải
-# delay giữa key). Live hay treo → timeout ngắn để xoay key nhanh.
-# Sau fail chỉ ngủ KEY_SWITCH_DELAY (2s) rồi thử key kế.
-REST_ATTEMPT_TIMEOUT = 20.0
-LIVE_ATTEMPT_TIMEOUT = 15.0
+# [v0.9.14] Timeout đủ cho chunk ngắn (~VDDubb 60s). Chunk nhỏ → REST
+# thường xong trong vài giây; Live chỉ fallback.
+REST_ATTEMPT_TIMEOUT = 45.0
+LIVE_ATTEMPT_TIMEOUT = 45.0
 
 TTS_MAX_WAIT = 600.0
 
 # Delay cố định sau mỗi key fail trước khi thử key kế (tránh 429).
-KEY_SWITCH_DELAY = 2.0
+KEY_SWITCH_DELAY = 1.0
 
 _GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 

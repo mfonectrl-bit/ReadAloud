@@ -41,15 +41,19 @@ def chunk_text(text: str, max_chars: int) -> list:
     remaining = text
     while len(remaining) > max_chars:
         window = remaining[:max_chars]
-        # Ưu tiên cắt ở dấu câu kết thúc câu, rồi mới đến khoảng trắng.
-        cut = max(window.rfind(". "), window.rfind("! "), window.rfind("? "),
-                   window.rfind("\n"))
-        if cut < max_chars * 0.5:   # không tìm được điểm cắt hợp lý -> cắt cứng ở khoảng trắng
+        # [v0.9.14] Cắt ở dấu câu / xuống dòng / khoảng trắng (chunk ngắn ~500).
+        candidates = [
+            window.rfind(". "), window.rfind("! "), window.rfind("? "),
+            window.rfind(".\n"), window.rfind("!\n"), window.rfind("?\n"),
+            window.rfind("\n"), window.rfind("; "), window.rfind(": "),
+        ]
+        cut = max(candidates)
+        if cut < max_chars * 0.4:
             cut = window.rfind(" ")
         if cut <= 0:
-            cut = max_chars   # không có khoảng trắng nào (hiếm) -> cắt cứng
-        chunks.append(remaining[:cut + 1].strip())
-        remaining = remaining[cut + 1:].strip()
+            cut = max_chars
+        chunks.append(remaining[: cut + 1].strip())
+        remaining = remaining[cut + 1 :].strip()
     if remaining:
         chunks.append(remaining)
     return chunks

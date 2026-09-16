@@ -2,6 +2,23 @@
 
 ---
 
+## [0.9.14] — 2026-09-16 — REST trước + chunk ngắn (ổn định như VDDubb)
+
+### Mục tiêu
+Nghe liên tục, giảm timeout / tin bị bỏ.
+
+### Đã sửa
+1. **TTS_PRIORITY**: REST → REST → Live → Live (REST trước).
+2. **Chunk** mặc định **500** ký tự (trước 1800) — gần segment VDDubb.
+3. **Timeout** REST/Live **45s** (trước 15–20s — cắt oan tin dài).
+4. Failover sớm: REST 6 fail / Live 4 fail → model kế.
+5. KEY_SWITCH_DELAY = 1s.
+
+### File
+`gemini_pool.py`, `tts.py`, `config.py`, `text_utils.py`
+
+---
+
 ## [0.9.13] — 2026-09-16 — Soi VDDubb: siết Live concurrent + failover sớm
 
 ### Phân tích VDDubb vs ReadAloud
