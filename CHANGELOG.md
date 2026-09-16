@@ -2,6 +2,24 @@
 
 ---
 
+## [v0.9.11] — 2026-09-16 — Lock key đang busy (giảm 409 Conflict)
+
+### Yêu cầu
+Parallel TTS đụng cùng key → 409 Conflict. Cần: key đang dùng thì
+request khác phải chọn key khác.
+
+### Đã sửa
+**core/gemini_pool.py**
+- `_busy_keys`: set key index đang giữ bởi 1 request.
+- `pick_slot`: bỏ qua key busy; đánh dấu busy khi pick.
+- `release_key(ki)`: nhả sau attempt.
+- 409 Conflict → block key 5s trên mọi model.
+
+**core/tts.py**
+- Mỗi attempt: `finally: release_key(ki)`.
+
+---
+
 ## [0.9.10] — 2026-09-16 — Giảm timeout 1 lần thử Live 15s / REST 20s
 
 ### Giải thích

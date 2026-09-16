@@ -231,6 +231,7 @@ class GeminiTTS:
             attempts += 1
             remaining = deadline - time.time()
             if remaining <= 2.0:
+                await self._pool.release_key(ki)
                 break
             base_timeout = LIVE_ATTEMPT_TIMEOUT if model in LIVE_TTS_MODELS else REST_ATTEMPT_TIMEOUT
             per_attempt_timeout = min(base_timeout, remaining - 1.0)
@@ -247,8 +248,10 @@ class GeminiTTS:
                         timeout=per_attempt_timeout,
                     )
                 await self._pool.record_success(model, ki)
+                await self._pool.release_key(ki)
                 return pcm
             except asyncio.CancelledError:
+                await self._pool.release_key(ki)
                 raise
             except asyncio.TimeoutError:
                 err_str = f"attempt timeout ({per_attempt_timeout:.0f}s)"
@@ -261,12 +264,14 @@ class GeminiTTS:
                 await self._pool.record_failure(model, ki, is_rate_limit=is_rl, error_str=err_str)
                 log.warning(f"[TTS/Pool] model={model} key=...{key[-4:]} fail (rate_limit={is_rl}): {e}")
                 last_err = e
+            finally:
+                # [v0.9.11] Luôn nhả key — request song song khác được dùng key này.
+                await self._pool.release_key(ki)
 
             if fail_counter is not None:
                 fail_counter[0] += 1
             fails_on_current_model += 1
 
-            # [v0.9.6] Đủ n_keys fail trên model → model kế trong TTS_PRIORITY.
             if fails_on_current_model >= max_fails_per_model:
                 nxt = next_model_in_chain(model)
                 if nxt:
@@ -283,11 +288,9 @@ class GeminiTTS:
                     )
                     break
 
-            # [v0.9.6] Delay 2s rồi thử key kế (tránh 429, không chờ 60s).
             await asyncio.sleep(KEY_SWITCH_DELAY)
             slot = await self._pool.wait_and_pick(timeout=5.0, locked_model=current_model)
             if slot is None and current_model:
-                # Hết slot model hiện tại (key đang block ngắn) → thử model kế.
                 nxt = next_model_in_chain(current_model)
                 if nxt:
                     log.warning(f"[TTS/Pool] model={current_model} cạn slot → {nxt}")

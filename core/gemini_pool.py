@@ -158,20 +158,18 @@ class GeminiPool:
         # dồn) — xem giải thích MAX_CONSECUTIVE_FAIL_PER_MODEL ở trên.
         self._model_fail_streak: Dict[str, int] = {model: 0 for model in TTS_QUOTA}
 
+        # [v0.9.11] Key đang được 1 request TTS giữ (Live/REST) — tránh 2
+        # coroutine song song dùng chung key → 409 Conflict trên Live.
+        self._busy_keys: set = set()
+
         log.info(f"[GeminiPool] keys={len(self._keys)} | tts_priority={TTS_PRIORITY}")
 
     # ── Public API ────────────────────────────────────────────────────────
 
     async def pick_slot(self, locked_model: Optional[str] = None) -> Optional[Tuple[str, int, str]]:
-        """Trả về (model, key_index, key) rảnh tiếp theo, LUÔN quét theo
-        đúng thứ tự TTS_PRIORITY (REST trước, Live sau) — không trộn theo
-        trọng số. Trong từng model, round-robin qua key theo con trỏ
-        `_key_idx[model]` để trải tải. Trả None nếu KHÔNG có slot nào rảnh
-        NGAY LÚC NÀY ở bất kỳ model nào (không chờ — dùng wait_and_pick() nếu
-        cần chờ).
-
-        locked_model: nếu truyền, chỉ quét đúng model đó (dùng khi tts.py
-        đã chuyển sang model kế và muốn giữ model đó)."""
+        """Trả về (model, key_index, key) rảnh tiếp theo.
+        [v0.9.11] Bỏ qua key đang `_busy_keys` (đang có request khác giữ).
+        Caller BẮT BUỘC `release_key(ki)` khi xong attempt (finally)."""
         if not self._keys:
             return None
 
@@ -186,12 +184,20 @@ class GeminiPool:
                 start = self._key_idx.get(model, 0)
                 for i in range(n_keys):
                     ki = (start + i) % n_keys
+                    if ki in self._busy_keys:
+                        continue
                     slot = self._slots.get((model, ki))
                     if slot and slot.can_use(model, now, n_keys):
                         slot.record_usage(now)
+                        self._busy_keys.add(ki)
                         self._key_idx[model] = (ki + 1) % n_keys
                         return model, ki, self._keys[ki]
         return None
+
+    async def release_key(self, ki: int) -> None:
+        """[v0.9.11] Nhả key sau mỗi attempt — cho request khác được dùng."""
+        async with self._lock:
+            self._busy_keys.discard(ki)
 
     async def wait_and_pick(self, timeout: float = 5.0, locked_model: Optional[str] = None) -> Optional[Tuple[str, int, str]]:
         """Chờ tối đa `timeout` giây cho tới khi có slot rảnh.
@@ -216,12 +222,13 @@ class GeminiPool:
     async def record_failure(self, model: str, ki: int, is_rate_limit: bool = False, error_str: str = "") -> None:
         now = time.time()
 
-        # [v0.9.6] 429/quota → block dài; timeout/lỗi thường → block ngắn 2s
-        # (chỉ tránh đụng lại đúng slot ngay, vẫn thử key khác liền).
+        # [v0.9.6/v0.9.11] 429 → block dài; 409 conflict → block key mọi model
+        # vài giây; timeout/lỗi thường → block ngắn 2s.
+        low = (error_str or "").lower()
+        is_409 = "409" in (error_str or "") or "conflict" in low
         if is_rate_limit:
             retry_seconds = RETRY_AFTER_ERROR
             if error_str:
-                low = error_str.lower()
                 if "per_day" in low or "perday" in low or "requests per day" in low:
                     retry_seconds = 3600.0
                     log.warning(f"[GeminiPool] Daily quota exhausted model={model} key_idx={ki} → block 60min")
@@ -230,13 +237,16 @@ class GeminiPool:
                     m = _re.search(r"retry[^\d]*(\d+(?:\.\d+)?)\s*s", error_str, _re.IGNORECASE)
                     if m:
                         retry_seconds = max(float(m.group(1)) + 5, RETRY_AFTER_ERROR)
+        elif is_409:
+            retry_seconds = 5.0  # key vừa conflict — nhường key khác
+            log.warning(f"[GeminiPool] 409 Conflict key_idx={ki} → block key 5s (mọi model)")
         else:
             retry_seconds = RETRY_AFTER_TRANSIENT
 
         retry_until = now + retry_seconds
         async with self._lock:
-            if is_rate_limit:
-                # 429 tính theo KEY → block mọi model TTS của key đó.
+            if is_rate_limit or is_409:
+                # 429/409 tính theo KEY → block mọi model TTS của key đó.
                 for _m in TTS_QUOTA:
                     s = self._slots.get((_m, ki))
                     if s:
@@ -246,8 +256,6 @@ class GeminiPool:
                 if slot:
                     slot.retry_after = retry_until
 
-            # Streak chỉ để log/observe — KHÔNG block cả model (tts.py vét
-            # đủ n_keys rồi mới next_model_in_chain).
             streak = self._model_fail_streak.get(model, 0) + 1
             self._model_fail_streak[model] = streak
 
