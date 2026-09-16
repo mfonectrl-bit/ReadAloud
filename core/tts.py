@@ -31,7 +31,12 @@ LIVE_ATTEMPT_TIMEOUT = 45.0
 TTS_MAX_WAIT = 600.0
 
 # Delay cố định sau mỗi key fail trước khi thử key kế (tránh 429).
-KEY_SWITCH_DELAY = 1.0
+KEY_SWITCH_DELAY = 1.5
+KEY_SWITCH_DELAY_429 = 3.0  # [v0.9.19] 429/quota: nghỉ lâu hơn
+# Giới hạn request TTS song song (live + digest + parallel tin)
+TTS_GLOBAL_CONCURRENCY = 3
+_TTS_GLOBAL_SEM = asyncio.Semaphore(TTS_GLOBAL_CONCURRENCY)
+
 
 _GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
@@ -206,18 +211,19 @@ class GeminiTTS:
             max_fails = LIVE_MAX_FAILS_BEFORE_SWITCH if is_live else min(REST_MAX_FAILS_BEFORE_SWITCH, n_keys)
 
             try:
-                if is_live:
-                    # [v0.9.13] Giống VDDubb: giới hạn Live WebSocket song song.
-                    async with LIVE_SEMAPHORE:
+                # [v0.9.19] Siết concurrent toàn cục — tránh 429 vì parallel tin+digest.
+                async with _TTS_GLOBAL_SEM:
+                    if is_live:
+                        async with LIVE_SEMAPHORE:
+                            pcm = await asyncio.wait_for(
+                                self._call_live(text_chunk, voice, accent, model, key),
+                                timeout=per_attempt_timeout,
+                            )
+                    else:
                         pcm = await asyncio.wait_for(
-                            self._call_live(text_chunk, voice, accent, model, key),
+                            self._call_rest(text_chunk, voice, model, key),
                             timeout=per_attempt_timeout,
                         )
-                else:
-                    pcm = await asyncio.wait_for(
-                        self._call_rest(text_chunk, voice, model, key),
-                        timeout=per_attempt_timeout,
-                    )
                 await self._pool.record_success(model, ki)
                 await self._pool.release_key(ki)
                 return pcm
@@ -241,6 +247,10 @@ class GeminiTTS:
             if fail_counter is not None:
                 fail_counter[0] += 1
             fails_on_current_model += 1
+            # delay sau fail — 429 nghỉ lâu hơn
+            _delay = KEY_SWITCH_DELAY_429 if (
+                last_err and _is_rate_limit_error(str(last_err))
+            ) else KEY_SWITCH_DELAY
 
             if fails_on_current_model >= max_fails:
                 nxt = next_model_in_chain(model)
@@ -258,7 +268,7 @@ class GeminiTTS:
                     )
                     break
 
-            await asyncio.sleep(KEY_SWITCH_DELAY)
+            await asyncio.sleep(_delay)
             slot = await self._pool.wait_and_pick(timeout=5.0, locked_model=current_model)
             if slot is None and current_model:
                 nxt = next_model_in_chain(current_model)

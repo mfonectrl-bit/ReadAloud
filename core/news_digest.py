@@ -253,7 +253,7 @@ class NewsDigestBuffer:
             # [v0.9.18] Speed đã áp từng chunk — không atempo cả khối (OOM).
             duration_s = len(combined) // (PYTGCALLS_RATE * _BYTES_PER_SAMPLE_FRAME)
             mp3_bytes = await pcm_to_mp3(combined)
-            # Giải phóng PCM lớn trước khi upload
+            mp3_len = len(mp3_bytes)
             del combined, segments
             import gc
             gc.collect()
@@ -264,10 +264,10 @@ class NewsDigestBuffer:
             list_message = self._build_list_message(kept_items, start_ts, end_ts)
 
             await self._post_to_channel(mp3_bytes, duration_s, caption, list_message)
+            log.info(f"[{self.channel_id}] [digest] Đã đăng bản audio tổng hợp {len(kept_items)} tin "
+                     f"({mp3_len} bytes MP3).")
             del mp3_bytes
             gc.collect()
-            log.info(f"[{self.channel_id}] [digest] Đã đăng bản audio tổng hợp {len(kept_items)} tin "
-                     f"({len(mp3_bytes)} bytes MP3).")
         except asyncio.CancelledError:
             raise
         except Exception as e:

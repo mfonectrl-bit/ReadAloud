@@ -2,6 +2,19 @@
 
 ---
 
+## [0.9.19] — 2026-09-16 — Giảm 429 + fix digest mp3_bytes
+
+### 429
+- Log: `You exceeded your current quota` → vừa **request dồn** (parallel tin + digest)
+  vừa **quota thật** trên model REST.
+- `TTS_GLOBAL_CONCURRENCY = 3` (semaphore toàn cục)
+- Sau 429: nghỉ **3s** (thường 1.5s)
+
+### Bug digest
+- `del mp3_bytes` trước khi log size → UnboundLocalError — đã fix.
+
+---
+
 ## [0.9.18] — 2026-09-16 — Chống OOM (Railway ~1GB)
 
 ### Nguyên nhân (log)
