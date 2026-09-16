@@ -645,13 +645,26 @@ class NewsEngine:
         return False
 
     async def play_next_sequential(self) -> bool:
-        """[v0.9.4] Ưu tiên _ready_buffer (đã TTS parallel); hết thì
-        parallel-prepare toàn queue. Không chime giữa các tin."""
+        """[v0.9.9] Ưu tiên _ready_buffer; hết thì parallel-prepare.
+        Nếu phải chờ TTS → bật nhạc nền ngay (không im); TTS xong cắt nhạc đọc tin."""
+        music_for_wait = False
+        if not self._ready_buffer:
+            if not self._playing_music:
+                try:
+                    if await self._play_background_music(force_new=False):
+                        music_for_wait = True
+                        log.info(f"[{self.channel_id}] Bật nhạc nền trong lúc chờ TTS tin kế.")
+                except Exception as e:
+                    log.warning(f"[{self.channel_id}] Không bật nhạc lúc chờ TTS: {e}")
+
         ready = await self._pop_ready_or_prepare()
         if not ready:
             await self.state.set_now_playing(None)
             log.info(f"[{self.channel_id}] Hết hàng đợi — chờ bài mới.")
-            if await self._play_background_music():
+            if self._playing_music:
+                await self._notify("📭 Đã đọc hết tin trong hàng đợi — đang phát nhạc nền, "
+                                    "sẽ tự ngắt để đọc ngay khi có tin mới.")
+            elif await self._play_background_music(force_new=False):
                 await self._notify("📭 Đã đọc hết tin trong hàng đợi — đang phát nhạc nền, "
                                     "sẽ tự ngắt để đọc ngay khi có tin mới.")
             else:
@@ -663,12 +676,19 @@ class NewsEngine:
                 await self._notify("📭 Đã đọc hết tin trong hàng đợi — sẽ tự đọc tiếp khi có tin mới.")
             await self._refresh_panel(self.channel_id)
             return False
+
+        if music_for_wait or self._playing_music:
+            try:
+                await self.voice.pause(self.channel_id)
+            except Exception as e:
+                log.warning(f"[{self.channel_id}] Không tắt nhạc trước khi đọc tin: {e}")
+            self._playing_music = False
+
         item, pcm_48k = ready["item"], ready["pcm"]
         try:
             await self.state.set_now_playing(item)
             await self._refresh_panel(self.channel_id)
             self._chunk_queue = None
-            self._playing_music = False
             await asyncio.sleep(0.15)
             await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
             return True
@@ -695,6 +715,14 @@ class NewsEngine:
 
     async def _on_stream_end_locked(self) -> None:
         if self._advancing:
+            # [v0.9.9] Đang chờ TTS (advancing) mà nhạc nền hết bài →
+            # phát lại cùng bài, tránh im lặng kéo dài.
+            if self._playing_music:
+                log.info(f"[{self.channel_id}] Nhạc hết trong lúc chờ TTS — phát lại cùng bài.")
+                try:
+                    await self._play_background_music(force_new=False)
+                except Exception as e:
+                    log.warning(f"[{self.channel_id}] Không phát lại nhạc lúc chờ TTS: {e}")
             return
 
         # [Fix vắng-người-vẫn-phát-nhạc, 0.7.6] Trước đây chỉ check

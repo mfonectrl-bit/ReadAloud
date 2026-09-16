@@ -2,6 +2,21 @@
 
 ---
 
+## [0.9.9] — 2026-09-16 — Nhạc nền khi chờ TTS tin kế (sau khi hết tin đang đọc)
+
+### Bug (log)
+Đọc xong tin → Parallel TTS tin kế (timeout 35s×N) → **im hoàn toàn**.
+Nhạc chỉ được bật trong `_interrupt_music_and_speak` (ngắt từ nhạc),
+không bật khi `play_next_sequential` chờ TTS sau khi hết tin đang đọc.
+
+### Đã sửa (`core/news_engine.py`)
+- `play_next_sequential`: buffer trống → bật nhạc (`force_new=False`) trước
+  khi chờ TTS; TTS xong → pause nhạc → đọc tin.
+- `_on_stream_end_locked` khi `_advancing` + đang nhạc: nhạc hết giữa lúc
+  chờ TTS → phát lại cùng bài (không im).
+
+---
+
 ## [0.9.8] — 2026-09-16 — Sau chime phát lại ngay bài nhạc đang dở (không download bài mới)
 
 ### Yêu cầu
