@@ -447,11 +447,7 @@ class NewsEngine:
                 self._playing_chime = False
 
     async def _play_background_music(self, *, force_new: bool = False) -> bool:
-        """Phát nhạc nền.
-        force_new=False (mặc định): ưu tiên phát lại `_current_music_path`
-        (cùng bài đang dở / vừa pause vì chime) — KHÔNG download bài mới.
-        force_new=True: hết bài tự nhiên → pick_random (có thể download).
-        """
+        """Phát nhạc nền. force_new=True → pick_random bài mới; False → path hiện tại nếu còn."""
         if not self.music:
             return False
         if await self.state.get_music_muted():
@@ -623,11 +619,6 @@ class NewsEngine:
         if n <= 0 or not self._ready_buffer:
             return None
         return self._ready_buffer.pop(0)
-
-    async def _pop_coalesced_from_queue(self) -> Optional[dict]:
-        """[v0.9.4] Không còn gộp tin. Giữ tên để ít đụng call-site —
-        chỉ pop 1 tin (dùng khi cần item thô, không qua parallel buffer)."""
-        return await self.state.queue_pop_next()
 
     async def _cold_start_check_listener(self) -> bool:
         """[v0.8.2] Dùng ở các điểm "vừa join/rejoin xong, sắp convert

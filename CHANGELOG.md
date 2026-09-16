@@ -2,6 +2,35 @@
 
 ---
 
+## [0.9.17] — 2026-09-16 — Audit tính năng + dọn code thừa
+
+### Checklist tính năng (static / log)
+| Tính năng | Trạng thái |
+|-----------|------------|
+| /attach /detach /menu + nút | OK (telethon_bot) |
+| Đọc tin sequential + FIFO queue | OK |
+| Mode pick + play_selected | OK |
+| Chime + nhạc bài mới lúc chờ TTS | OK (log) |
+| Parallel TTS + buffer FIFO | OK |
+| REST-first + chunk 500 + retry chunk | OK |
+| Không cụt Global News Hubs | OK (0.9.16) |
+| Idle khi vắng người / resume | OK (on_listener_change) |
+| Pause/resume nhạc (music_muted) | OK |
+| Digest 20 tin + concurrent 4 | OK (log đăng MP3) |
+| Restore channel sau restart | OK |
+| Call health / rejoin | OK (paths còn) |
+
+### Dọn code
+- Xóa `_pop_coalesced_from_queue` (không còn call-site)
+- Rút docstring dài lỗi thời `tts.py` / `gemini_pool.py`
+- Sửa comment cũ (`_apply_accent` prefix, coalesced)
+
+### Giữ lại (không phải dead)
+- `_chunk_queue` / prefetch: vẫn dùng `/pick` + `on_stream_end` chunk path
+- `_apply_accent` no-op: giữ signature an toàn
+
+---
+
 ## [0.9.16] — 2026-09-16 — Không cụt tin / mất Global News Hubs
 
 ### Bug

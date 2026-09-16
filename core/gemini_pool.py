@@ -1,40 +1,5 @@
 # -*- coding: utf-8 -*-
-"""
-core/gemini_pool.py — Round-robin TTS pool cho Gemini (model + key).
-
-[v0.9.0] THAY THẾ HOÀN TOÀN cơ chế "weighted cycle" (mix cả 4 model theo
-trọng số) đã port nguyên xi từ "VDDubb" ở [0.8.0] — cơ chế đó dùng ĐÚNG cho
-VDDubb (Live model test trước vì cần unlimited-RPD cho dub video dài), NHƯNG
-SAI với yêu cầu thật của ReadAloud (bro xác nhận trực tiếp 2026-09-16): phải
-LUÔN thử 2 model TTS REST thường trước — tin cậy, nhanh — rồi mới rơi xuống
-2 model Live làm fallback, KHÔNG được trộn lẫn thứ tự bằng trọng số.
-
-Bug thực tế do thứ tự sai gây ra: `TTS_WEIGHTS` cũ liệt kê 2 model Live với
-trọng số cao hơn (5, 4) đứng TRƯỚC 2 model REST (2, 1) trong dict — mà
-`_build_cycle()` duyệt đúng theo thứ tự khai báo dict đó → mọi round luôn
-vét cạn 2 model Live (76 key) trước, chỉ chạm tới REST sau khi Live hết key.
-Khi Live bị treo/lỗi thật (đúng log Railway [0.8.1]: Live không trả về
-`turn_complete`), toàn bộ time budget (SLOT_TIMEOUT × outer timeout) bị ăn
-hết bởi các slot Live trước khi kịp thử slot REST nào — tin không bao giờ
-được đọc.
-
-Cơ chế MỚI — priority sweep tuần tự, KHÔNG còn trộn theo trọng số:
-  TTS_PRIORITY = [REST-1, REST-2, LIVE-1, LIVE-2]  (đúng thứ tự bro yêu cầu)
-  Mỗi lần `pick_slot()`: LUÔN bắt đầu quét từ REST-1 → nếu còn key rảnh của
-  REST-1 (chưa bị rate-limit/lỗi block) → dùng ngay. Chỉ khi TOÀN BỘ key
-  của REST-1 đều đang bị block mới rơi xuống REST-2, rồi LIVE-1, LIVE-2.
-  Bên trong mỗi model, vẫn round-robin qua các key (con trỏ `_key_idx[model]`
-  lưu riêng từng model, giữ nguyên giữa các lần gọi) để trải đều tải, KHÔNG
-  phải lúc nào cũng bắt đầu từ key đầu tiên.
-
-Cơ chế giữ NGUYÊN như trước (không đổi, không phải nguyên nhân bug):
-  - Quota (rpm + interval) theo dõi riêng cho từng cặp (model, key) — SlotState.
-  - record_failure(): lỗi rate-limit (429/quota) → block TOÀN BỘ model của
-    key đó (60 phút nếu daily quota, hoặc parse "retry in Xs" từ error) —
-    ĐÚNG ý bro: chỉ cần chống 429, không phải lý do để bỏ qua cả loạt key
-    khác; lỗi khác (network/timeout) → chỉ block đúng slot (model, key) đó
-    60s rồi được thử lại bình thường.
-"""
+"""core/gemini_pool.py — Round-robin Gemini TTS pool (model + key, REST-first)."""
 
 import asyncio
 import time

@@ -69,7 +69,7 @@ DIGEST_BATCH_SIZE = 20
 _TITLE_PREVIEW_CHARS = 60   # xác nhận với bro
 
 # [v0.7.0] Style instruction chèn vào ĐẦU mỗi tin trước khi gửi TTS — cùng
-# cơ chế "prefix ngôn ngữ tự nhiên" đã verify ở core/tts.py::_apply_accent
+# accent: system_instruction Live / voice REST (core/tts.py)
 # (model hiểu đây là hướng dẫn giọng đọc, KHÔNG đọc thành tiếng). Xác nhận
 # nguyên văn với bro.
 _NEWSREADER_INSTRUCTION = (

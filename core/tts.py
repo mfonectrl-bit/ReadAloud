@@ -1,43 +1,5 @@
 # -*- coding: utf-8 -*-
-"""
-core/tts.py — Gemini TTS qua GeminiPool (round-robin model + key).
-
-[v0.9.2] Thiết kế lại synthesize() theo ĐÚNG cơ chế `tts_gemini()` của
-VDDubb (workers/tts_worker.py) — đã verify chạy production ổn định thật
-(log VDDubb 2026-09-16: dính quota lỗi thật 2 lần liên tiếp lúc 07:35:00,
-tự chuyển key/model trong <1s, không gây gián đoạn). Bro xác nhận
-2026-09-16: port lại cơ chế có sẵn, không bịa thêm.
-
-Thay đổi so với [v0.9.1]:
-  - Bỏ SLOT_TIMEOUT=8s cứng (chưa từng áp dụng đúng, là nguyên nhân bug
-    "hàng loạt key lỗi" bro báo) → per-attempt timeout giờ = TTS_TIMEOUT_
-    SEC=60s cho REST (y hệt VDDubb), Live = min(60s, thời gian còn lại
-    tới deadline - 1s) — đúng công thức VDDubb dùng ở _call_live_tts().
-  - Bỏ GEMINI_POOL_BUDGET=65s (khiến 1 tin chỉ kịp thử ~8 slot rồi bỏ
-    cuộc oan) → 1 deadline TỔNG duy nhất TTS_MAX_WAIT=300s (5 phút) cho
-    cả lượt synthesize(), y hệt GEMINI_TTS_MAX_WAIT của VDDubb.
-  - Quyết định "khi nào chuyển model" chuyển từ pool (global streak) sang
-    ĐÚNG NƠI VDDubb đặt: đếm fail liên tiếp riêng cho LƯỢT GỌI này
-    (max_fails = min(max(n_keys*4, 12), 20) — công thức y hệt VDDubb),
-    đủ ngưỡng thì chuyển sang model kế trong TTS_PRIORITY qua
-    gemini_pool.next_model_in_chain(). KHÔNG dùng Redis lock/generation
-    counter như VDDubb vì ReadAloud chạy 1 process/asyncio, mỗi lượt
-    synthesize() chỉ có đúng 1 coroutine xử lý — không có race giữa
-    nhiều worker như VDDubb (multi-process qua Redis queue), nên biến
-    local là đủ, không cần state phân tán.
-  - Backoff giữa các lần fail: random.uniform(0.3, 1.5)s — y hệt số VDDubb
-    đang dùng thật (workers/tts_worker.py dòng ~1222), thay vì pick lại
-    ngay lập tức không nghỉ như bản cũ.
-  - fail_counter (param mới, optional): list 1 phần tử, tăng +1 mỗi lần
-    1 attempt fail — CHỈ để news_engine.py đọc ngoài (không chờ) hòng biết
-    "đã fail mấy lần liên tiếp" cho cơ chế mở nhạc nền tạm (điểm 2 bro đã
-    chốt) — không ảnh hưởng logic retry bên trong hàm này.
-  - VẪN giữ nguyên [v0.9.1]: KHÔNG có fallback gTTS (bro xác nhận lại
-    2026-09-16: giọng gTTS nghe không phù hợp) — hết model/deadline thì
-    raise TTSError thẳng cho caller (news_engine.py đã bắt sẵn).
-
-Output: luôn trả PCM s16le mono theo config.TTS_SAMPLE_RATE.
-"""
+"""core/tts.py — Gemini TTS qua GeminiPool (REST/Live, round-robin key/model)."""
 import asyncio
 import base64
 import functools

@@ -114,7 +114,7 @@ class ChannelState:
 
     async def queue_push_front(self, item: dict) -> None:
         """Đẩy 1 tin vào ĐẦU hàng đợi (lpush) — dùng khi trả lại tin bị pop
-        ra lỡ tay (vd _pop_coalesced_from_queue pop quá dư rồi muốn hoàn lại
+        ra lỡ tay (vd queue_pop nhầm rồi muốn hoàn lại
         đúng vị trí đầu, giữ thứ tự FIFO). KHÔNG dedup theo guid ở đây vì
         tin đã từng được pop ra rồi nên guid vẫn còn trong seen_guids — nếu
         qua queue_push_new_items sẽ bị bỏ qua do trùng guid."""

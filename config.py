@@ -137,7 +137,7 @@ VALID_VOICES: dict = {
 }
 
 # Accent tiếng Việt — inject vào text trước khi gửi Gemini TTS dưới dạng
-# style instruction bằng ngôn ngữ tự nhiên (xem core/tts.py::_apply_accent).
+# accent đưa vào system_instruction Live (xem core/tts.py).
 # Key = giá trị lưu trong state (canonical), value = label hiện trong menu.
 VALID_ACCENTS: dict = {
     "Northern": "🔵 Giọng miền Bắc",
