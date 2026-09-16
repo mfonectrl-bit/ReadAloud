@@ -97,6 +97,8 @@ class NewsEngine:
         # [v0.9.4] Tin đã TTS parallel xong, FIFO. Mỗi phần tử:
         # {"item": dict, "pcm": bytes}. Phát lần lượt, không chime giữa tin.
         self._ready_buffer: list = []
+        # [v0.9.7] Task nền tiếp tục TTS các tin sau tin đầu (không block phát).
+        self._bg_prepare_task: Optional["asyncio.Task"] = None
 
         # [v0.6.3] Tự pause/resume khi vắng/có người nghe thật (không tính
         # userbot) — xem on_listener_change(). Banner "Phát trực tiếp"
@@ -366,12 +368,17 @@ class NewsEngine:
                     break
                 except asyncio.TimeoutError:
                     if fail_counter[0] >= 3 and not self._playing_music and not music_resumed_for_wait:
+                        # [v0.9.7] Sau chime stream đã hết — resume() không còn gì
+                        # để resume → phải play_file nhạc nền lại.
                         log.info(f"[{self.channel_id}] TTS fail {fail_counter[0]} lần liên tiếp "
                                  f"— mở nhạc nền tạm trong lúc chờ.")
                         try:
-                            await self.voice.resume(self.channel_id)
-                            music_resumed_for_wait = True
-                            self._playing_music = True
+                            ok = await self._play_background_music()
+                            if ok:
+                                music_resumed_for_wait = True
+                            else:
+                                log.warning(f"[{self.channel_id}] Không mở được nhạc nền tạm "
+                                            f"(library trống hoặc music_muted).")
                         except Exception as e:
                             log.warning(f"[{self.channel_id}] Không mở được nhạc nền tạm: {e}")
                     continue
@@ -483,8 +490,12 @@ class NewsEngine:
         return b"".join(pcms) if pcms else None
 
     async def _parallel_prepare_queue(self, fail_counter: Optional[list] = None) -> int:
-        """[v0.9.4] Drain toàn queue → TTS parallel từng tin → đẩy vào
-        _ready_buffer theo đúng thứ tự. Trả về số tin TTS thành công."""
+        """[v0.9.7] Drain queue → TTS parallel từng tin (giữ FIFO).
+
+        QUAN TRỌNG: không `gather` chờ cả lô. Tin đầu xong → đẩy buffer và
+        return ngay để phát; các tin sau chạy nền tiếp (`_bg_prepare_task`).
+        Trước đây 1 tin timeout 35s × N làm cả hệ thống im vì chờ gather.
+        """
         items = await self._drain_queue_all()
         if not items:
             return 0
@@ -501,22 +512,58 @@ class NewsEngine:
                 log.error(f"[{self.channel_id}] Parallel TTS lỗi tin {it.get('guid')}: {e}")
                 return it, None
 
-        results = await asyncio.gather(*[_one(it) for it in items])
-        added = 0
-        for it, pcm in results:
-            if pcm:
-                self._ready_buffer.append({"item": it, "pcm": pcm})
-                added += 1
-            else:
-                log.warning(f"[{self.channel_id}] Bỏ tin {it.get('guid')} (TTS fail).")
-        log.info(f"[{self.channel_id}] Parallel TTS xong: {added}/{len(items)} tin sẵn sàng.")
-        return added
+        tasks = [asyncio.create_task(_one(it)) for it in items]
+
+        async def _fill_ordered(task_list):
+            ok = 0
+            for t in task_list:
+                try:
+                    it, pcm = await t
+                except Exception as e:
+                    log.error(f"[{self.channel_id}] Parallel task lỗi: {e}")
+                    continue
+                if pcm:
+                    self._ready_buffer.append({"item": it, "pcm": pcm})
+                    ok += 1
+                    log.info(f"[{self.channel_id}] TTS sẵn sàng guid={it.get('guid')} "
+                             f"(buffer={len(self._ready_buffer)})")
+                else:
+                    log.warning(f"[{self.channel_id}] Bỏ tin {it.get('guid')} (TTS fail).")
+            log.info(f"[{self.channel_id}] Parallel TTS lô xong: {ok}/{len(task_list)} tin OK.")
+            return ok
+
+        fill_task = asyncio.create_task(_fill_ordered(tasks))
+
+        # Chờ đến khi buffer có ≥1 tin HOẶC cả lô xong (toàn fail).
+        while not self._ready_buffer and not fill_task.done():
+            await asyncio.sleep(0.15)
+
+        if not fill_task.done():
+            # Tin đầu đã sẵn sàng — các tin sau chạy nền.
+            self._bg_prepare_task = fill_task
+        else:
+            try:
+                await fill_task
+            except Exception as e:
+                log.error(f"[{self.channel_id}] Parallel fill lỗi: {e}")
+
+        return len(self._ready_buffer)
 
     async def _pop_ready_or_prepare(self, fail_counter: Optional[list] = None) -> Optional[dict]:
         """Lấy 1 tin đã TTS từ _ready_buffer; nếu trống thì parallel-prepare
-        toàn queue rồi lấy. Trả {"item", "pcm"} hoặc None."""
+        rồi lấy. Trả {"item", "pcm"} hoặc None."""
         if self._ready_buffer:
             return self._ready_buffer.pop(0)
+        # Nếu nền đang fill, đợi thêm một chút thay vì drain lại queue rỗng.
+        if self._bg_prepare_task and not self._bg_prepare_task.done():
+            for _ in range(200):  # tối đa ~30s chờ tin kế trong buffer
+                if self._ready_buffer:
+                    return self._ready_buffer.pop(0)
+                if self._bg_prepare_task.done():
+                    break
+                await asyncio.sleep(0.15)
+            if self._ready_buffer:
+                return self._ready_buffer.pop(0)
         n = await self._parallel_prepare_queue(fail_counter=fail_counter)
         if n <= 0 or not self._ready_buffer:
             return None

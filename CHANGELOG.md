@@ -2,6 +2,21 @@
 
 ---
 
+## [0.9.7] — 2026-09-16 — Fix im lặng khi nhiều tin dồn + nhạc tạm không phát
+
+### Bug (log Railway)
+6 tin vào liên tiếp → Parallel TTS 2 tin → 1 tin convert xong nhưng
+`asyncio.gather` vẫn chờ tin kia timeout 35s×N → không phát gì.
+Log "mở nhạc nền tạm" nhưng `voice.resume()` sau chime (stream đã hết)
+→ nhạc không phát.
+
+### Đã sửa (`core/news_engine.py`)
+1. Parallel TTS: **không gather cả lô**. Tin đầu xong → buffer + phát ngay;
+   các tin sau TTS nền (`_bg_prepare_task`), giữ FIFO.
+2. Nhạc tạm lúc chờ TTS: dùng `_play_background_music()` thay `resume()`.
+
+---
+
 ## [0.9.6] — 2026-09-16 — Fix round-robin TTS: delay 2s/key, vét đủ key rồi mới model kế
 
 ### Bug (log Railway)
