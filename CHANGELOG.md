@@ -2,6 +2,19 @@
 
 ---
 
+## [0.9.15] — 2026-09-16 — Digest concurrent limit + nhạc bài mới sau tin
+
+### Digest (`news_digest.py`)
+- Parallel TTS giới hạn **4** job cùng lúc (Semaphore) — tránh spam key
+  khi gather cả lô 20 tin × nhiều chunk.
+- Vẫn dùng chung REST-first + chunk 500 (config/tts đã có).
+
+### Nhạc nền (`news_engine.py`)
+- Sau chime / hết tin / chờ TTS: **`force_new=True`** (bài mới).
+- Không replay từ đầu cùng file (pause mid-song không khả dụng sau chime).
+
+---
+
 ## [0.9.14] — 2026-09-16 — REST trước + chunk ngắn (ổn định như VDDubb)
 
 ### Mục tiêu

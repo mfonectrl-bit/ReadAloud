@@ -40,6 +40,10 @@ from logger import get_logger
 
 log = get_logger("news_digest")
 
+# [v0.9.15] Giới hạn TTS song song trong 1 lô digest — tránh đốt hàng chục
+# key cùng lúc (trước gather cả jobs → timeout/429 hàng loạt).
+_DIGEST_TTS_CONCURRENCY = 4
+
 # [v0.7.0] Nhân bản Y HỆT core/news_engine.py::clean_for_speech() (không
 # import chéo từ news_engine.py để tránh circular import VÀ tránh đụng
 # vào file đang chạy ổn định — chỉ sửa đúng scope). Đổi 1 bên thì phải
@@ -181,15 +185,20 @@ class NewsDigestBuffer:
                 return
 
             log.info(f"[{self.channel_id}] [digest] Parallel TTS {len(jobs)} đoạn "
-                     f"({len(valid_items)} tin).")
+                     f"({len(valid_items)} tin, concurrency={_DIGEST_TTS_CONCURRENCY}).")
+
+            # [v0.9.15] Cùng pool REST-first + chunk ngắn (config/tts); giới hạn
+            # concurrent để không spam key như gather unlimited trước đây.
+            sem = asyncio.Semaphore(_DIGEST_TTS_CONCURRENCY)
 
             async def _one(job):
                 item_slot, c_idx, tts_text = job
-                try:
-                    pcm = await self._synth_digest_chunk(tts_text, voice, accent)
-                    return item_slot, c_idx, pcm, None
-                except (TTSError, AudioConvertError) as e:
-                    return item_slot, c_idx, None, e
+                async with sem:
+                    try:
+                        pcm = await self._synth_digest_chunk(tts_text, voice, accent)
+                        return item_slot, c_idx, pcm, None
+                    except (TTSError, AudioConvertError) as e:
+                        return item_slot, c_idx, None, e
 
             results = await asyncio.gather(*[_one(j) for j in jobs])
 

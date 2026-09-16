@@ -356,17 +356,16 @@ class NewsEngine:
         finally:
             self._playing_chime = False
 
-        # 3. [v0.9.8] Sau chime → phát LẠI ngay bài nhạc đang dở (cùng path,
-        # không pick_random/download). TTS chạy song song; xong thì cắt nhạc đọc tin.
+        # 3. [v0.9.15] Sau chime → bài nhạc MỚI (không replay từ đầu bài cũ).
         music_resumed_for_wait = False
         if was_playing_music or self._current_music_path:
             try:
-                ok = await self._play_background_music(force_new=False)
+                ok = await self._play_background_music(force_new=True)
                 if ok:
                     music_resumed_for_wait = True
-                    log.info(f"[{self.channel_id}] Đã phát lại nhạc nền trong lúc chờ TTS.")
+                    log.info(f"[{self.channel_id}] Đã chuyển bài nhạc mới trong lúc chờ TTS.")
             except Exception as e:
-                log.warning(f"[{self.channel_id}] Không phát lại được nhạc sau chime: {e}")
+                log.warning(f"[{self.channel_id}] Không phát nhạc sau chime: {e}")
 
         # 4. Parallel TTS (không block im lặng — nhạc đang phủ thời gian chờ)
         fail_counter = [0]
@@ -387,9 +386,9 @@ class NewsEngine:
                     if (fail_counter[0] >= 3 and not self._playing_music
                             and not music_resumed_for_wait):
                         log.info(f"[{self.channel_id}] TTS fail {fail_counter[0]} lần — "
-                                 f"thử phát lại nhạc nền tạm.")
+                                 f"thử mở nhạc nền tạm.")
                         try:
-                            if await self._play_background_music(force_new=False):
+                            if await self._play_background_music(force_new=True):
                                 music_resumed_for_wait = True
                         except Exception as e:
                             log.warning(f"[{self.channel_id}] Không mở nhạc tạm: {e}")
@@ -409,7 +408,7 @@ class NewsEngine:
             log.warning(f"[{self.channel_id}] Không có tin TTS sẵn sàng — thử queue/nhạc nền.")
             ok = await self.play_next_sequential()
             if not ok and not self._playing_music:
-                await self._play_background_music(force_new=False)
+                await self._play_background_music(force_new=True)
             return
 
         # 5. TTS xong → cắt nhạc, đọc tin
@@ -651,9 +650,10 @@ class NewsEngine:
         if not self._ready_buffer:
             if not self._playing_music:
                 try:
-                    if await self._play_background_music(force_new=False):
+                    # [v0.9.15] Đọc tin xong / chờ TTS → bài nhạc MỚI (không loop cùng file).
+                    if await self._play_background_music(force_new=True):
                         music_for_wait = True
-                        log.info(f"[{self.channel_id}] Bật nhạc nền trong lúc chờ TTS tin kế.")
+                        log.info(f"[{self.channel_id}] Bật nhạc nền (bài mới) trong lúc chờ TTS tin kế.")
                 except Exception as e:
                     log.warning(f"[{self.channel_id}] Không bật nhạc lúc chờ TTS: {e}")
 
@@ -664,7 +664,7 @@ class NewsEngine:
             if self._playing_music:
                 await self._notify("📭 Đã đọc hết tin trong hàng đợi — đang phát nhạc nền, "
                                     "sẽ tự ngắt để đọc ngay khi có tin mới.")
-            elif await self._play_background_music(force_new=False):
+            elif await self._play_background_music(force_new=True):
                 await self._notify("📭 Đã đọc hết tin trong hàng đợi — đang phát nhạc nền, "
                                     "sẽ tự ngắt để đọc ngay khi có tin mới.")
             else:
