@@ -1,7 +1,59 @@
 # PROJECT STATE — News Voice Bot
 
-**Last updated:** 2026-09-15
-**Current version:** v0.7.8 — Bro hỏi lại về traceback thô "Task
+**Last updated:** 2026-09-16
+**Current version:** v0.8.1 — Sau khi deploy [0.8.0], log Railway thật
+cho thấy TTS timeout (60s) lặp lại nhiều lần, gây gián đoạn live (nhạc
+nền phát xong không đọc tiếp, chime nhưng im lặng, đọc cụt). Xác nhận từ
+log: `synthesize()` [0.8.0] không có timeout riêng cho từng lần thử 1
+slot (model, key) — `_call_live()` không timeout, `_call_rest()`
+timeout=60 trùng đúng outer timeout — nên 1 slot treo là chiếm trọn
+budget, pool KHÔNG BAO GIỜ kịp cycle sang slot khác (log không có dòng
+`[TTS/Pool] ... fail` nào trước khi timeout nổ ra). Đã sửa: thêm
+`SLOT_TIMEOUT=20s` cho mỗi lần thử 1 slot trong `core/tts.py`, timeout
+fail thì chuyển slot khác NGAY (không chờ lại 5s); nâng outer timeout
+`core/news_engine.py::_synth_and_convert()` và
+`core/news_digest.py::_synth_digest_chunk()` từ 60s → 90s để đủ chỗ thử
+~3-4 slot + fallback gTTS trước khi bỏ tin. CHỈ sửa đúng 3 file này,
+không đụng `core/gemini_pool.py` (đã tương thích sẵn). Verify:
+`py_compile` cả 3 file PASS, diff xác nhận không lan sang file khác. 🔴
+Chưa test gọi mạng thật (ngoài domain whitelist sandbox) — cần bro
+deploy Railway nghe thử, xem log `[TTS/Pool] ... slot timeout (20s)`
+xuất hiện đúng ~20s thay vì im lặng 60-90s. Xem CHANGELOG [0.8.1].
+
+---
+
+**Trước đó (v0.8.0):** — Bro yêu cầu tận dụng lại cơ chế round-robin
+đã chạy ổn định của project "VDDubb" thay vì thiết kế TTS cũ chỉ cố định
+2 model (1 REST fallback 1 Live). Đã port `managers/gemini_pool.py` của
+VDDubb thành `core/gemini_pool.py` mới: weighted cycle round-robin CẢ 4
+model TTS (2 live unlimited-rpm + 2 REST rate-limited) LẪN toàn bộ
+`GEMINI_API_KEYS`, rate-limit tracking riêng từng cặp (model, key), bỏ
+đúng 2 phần không cần cho ReadAloud (Translation của VDDub, và
+`preferred_model` lock-theo-job — mỗi chunk tin tức độc lập nên round-
+robin tự do, đã chốt với bro trước khi code). `core/tts.py` viết lại
+hoàn toàn: bỏ `_KeyPool` cũ + if/else REST-rồi-Live cứng, thay bằng 1 API
+duy nhất `synthesize()` gọi qua pool, thêm gTTS (free, không cần API key)
+làm fallback CUỐI CÙNG khi cả pool cạn slot (bro xác nhận: thà có giọng
+khác Kore còn hơn im lặng). `core/news_engine.py` và `core/news_digest.py`
+giờ cùng gọi chung `tts.synthesize()` (trước đây `news_digest.py` cố tình
+COPY riêng logic REST→Live để tránh đụng `news_engine.py` — nay không còn
+lý do giữ bản copy vì cả 2 cùng gọi 1 điểm vào duy nhất). Verify bằng 8
+mock test (round-robin đúng cả model+key, rate-limit block đúng phạm vi
+key/model, timeout `wait_and_pick` đúng ~5s, thử đúng hết pool trước khi
+fallback gTTS không lặp/không sót, dừng ngay khi có slot thành công) —
+PASS cả 8. 🔴 gTTS network call THẬT không test được trong sandbox
+(`translate.google.com` không nằm trong domain whitelist mạng) — cần bro
+deploy Railway test thật. 🔴 `TTS_MODEL`/`TTS_LIVE_MODEL` trong
+`config.py` giờ KHÔNG còn tác dụng (model hardcode trong
+`gemini_pool.py`) — có comment cảnh báo tại chỗ, không xoá biến để không
+phá `.env.example`/Railway hiện có. Sửa: `core/gemini_pool.py` (mới),
+`core/tts.py` (viết lại), `core/news_engine.py`,
+`core/news_digest.py`, `requirements.txt`, `config.py`. Xem CHANGELOG
+[0.8.0].
+
+---
+
+**Trước đó (v0.7.8):** — Bro hỏi lại về traceback thô "Task
 exception was never retrieved" trong log (TTSError do REST+Live TTS
 đều timeout). Xác nhận: lỗi TTS là thật (không phải noise hệ thống),
 nhưng traceback thô là do task prefetch nền (`_kick_off_prefetch()`)

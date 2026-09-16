@@ -42,6 +42,18 @@ from logger import get_logger
 
 log = get_logger("tts")
 
+# [v0.8.1] Timeout riêng cho MỖI lần thử 1 slot (model, key) — bug v0.8.0:
+# _call_live() không có timeout nào cả, _call_rest() có timeout=60s BẰNG
+# ĐÚNG outer timeout cũ ở news_engine.py/news_digest.py → 1 slot treo
+# (network chậm/key có vấn đề) chiếm trọn budget, synthesize() không bao
+# giờ kịp cycle sang slot khác (xem CHANGELOG [0.8.1] — log thật Railway
+# xác nhận: không có dòng "[TTS/Pool] ... fail" nào xuất hiện trước khi
+# "TTS timeout (60s)" nổ ra ở news_engine.py, nghĩa là kẹt ở ĐÚNG slot
+# đầu tiên suốt 60s, chưa từng thử slot thứ 2). Đã chốt với bro: 20s/slot
+# (~3 slot thử được trong outer timeout 90s mới, xem news_engine.py/
+# news_digest.py).
+SLOT_TIMEOUT = 20.0
+
 _GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 # Style instruction chèn vào ĐẦU text trước khi gửi Gemini TTS — đã verify
@@ -225,15 +237,32 @@ class GeminiTTS:
             model, ki, key = slot
             attempts += 1
             try:
+                # [v0.8.1] Bọc timeout riêng SLOT_TIMEOUT (20s) cho ĐÚNG 1
+                # lần thử này — trước đây không có (Live) hoặc bằng đúng
+                # outer timeout (REST=60s), khiến 1 slot treo là mất hết
+                # budget, không kịp cycle sang slot khác (xem CHANGELOG
+                # [0.8.1]).
                 if model in LIVE_TTS_MODELS:
-                    pcm = await self._call_live(text_chunk, voice, accent, model, key)
+                    pcm = await asyncio.wait_for(
+                        self._call_live(text_chunk, voice, accent, model, key),
+                        timeout=SLOT_TIMEOUT,
+                    )
                 else:
                     text_with_accent = _apply_accent(text_chunk, accent)
-                    pcm = await self._call_rest(text_with_accent, voice, model, key)
+                    pcm = await asyncio.wait_for(
+                        self._call_rest(text_with_accent, voice, model, key),
+                        timeout=SLOT_TIMEOUT,
+                    )
                 await self._pool.record_success(model, ki)
                 return pcm
             except asyncio.CancelledError:
                 raise
+            except asyncio.TimeoutError:
+                err_str = f"slot timeout ({SLOT_TIMEOUT:.0f}s)"
+                await self._pool.record_failure(model, ki, is_rate_limit=False, error_str=err_str)
+                log.warning(f"[TTS/Pool] model={model} key=...{key[-4:]} {err_str} → chuyển slot khác.")
+                last_err = TTSError(err_str)
+                slot = await self._pool.pick_slot()
             except Exception as e:
                 err_str = str(e)
                 is_rl = _is_rate_limit_error(err_str)

@@ -1,5 +1,40 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-16 (v0.8.1 — fix TTS timeout kẹt cứng 1 slot)
+
+- [x] 🔴 QUAN TRỌNG — Deploy v0.8.0, nghe thử vài tin/digest, xem log
+      `[TTS/Pool] model=... key=...` xác nhận CÓ xoay qua nhiều model
+      khác nhau. → Đã làm, PHÁT HIỆN BUG: log không hề có dòng
+      `[TTS/Pool] ... fail` nào trước khi "TTS timeout (60s)" nổ ra —
+      pool kẹt cứng ở 1 slot suốt 60s, chưa từng cycle. Đã fix ở [0.8.1]
+      (`SLOT_TIMEOUT=20s` + outer timeout 60s→90s). Cần bro deploy lại
+      bản [0.8.1] rồi lặp lại đúng việc kiểm tra này lần nữa.
+- [ ] 🔴 QUAN TRỌNG (lặp lại sau khi deploy [0.8.1]) — Xác nhận log giờ
+      xuất hiện `[TTS/Pool] model=... key=... slot timeout (20s) →
+      chuyển slot khác.` trong vòng ~20s mỗi khi 1 slot chết, thay vì im
+      lặng 60-90s như log cũ.
+- [ ] Nghe thử tình huống thực tế: nhạc nền phát xong ngay sau khi 1-2
+      slot đầu treo — xác nhận bản tin vẫn được đọc (trễ thêm ~20-40s)
+      thay vì bị bỏ hẳn như log cũ (`Lỗi speak tin, bỏ qua sang tin
+      khác`).
+- [ ] 🔴 Test tình huống rate-limit thật (429) — xác nhận model/key đó bị
+      block đúng thời gian (parse "retry in Xs" từ Google, hoặc fallback
+      60s mặc định), và các model/key khác vẫn dùng bình thường trong
+      lúc đó (không bị block lây).
+- [ ] 🔴 QUAN TRỌNG — Test nhánh gTTS thật (network call tới
+      `translate.google.com`, KHÔNG test được trong sandbox vì ngoài
+      domain whitelist) — cố tình để sai hết key hoặc set env key rỗng
+      tạm thời để ép pool cạn slot, nghe thử audio gTTS ra có nghe được
+      không, ffmpeg decode MP3→PCM có lỗi gì không, độ trễ tổng thể
+      (pool 5s chờ + thử hết ~8 slot + gTTS) có chấp nhận được không.
+- [ ] Xác nhận `TTS_VOICE` (Kore mặc định) vẫn áp dụng đúng cho các
+      nhánh Gemini (REST/Live) — gTTS thì KHÔNG áp dụng được (giới hạn
+      của gTTS, chỉ chọn theo mã ngôn ngữ).
+- [ ] Nếu thấy pool nghiêng hẳn về 1-2 model live suốt (ít khi rơi
+      xuống REST) — đúng theo thiết kế trọng số (`TTS_WEIGHTS` trong
+      `core/gemini_pool.py`: live weight 5/4 >> REST weight 2/1), không
+      phải bug; nếu bro muốn đổi tỷ lệ, nói em sửa trọng số.
+
 ## Rà soát 2026-09-15 (v0.7.8 — fix traceback thô "Task exception was never retrieved")
 
 - [ ] 🔴 Deploy v0.7.8, xác nhận không còn thấy traceback thô "Task

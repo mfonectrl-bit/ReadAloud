@@ -245,15 +245,20 @@ class NewsEngine:
         # [v0.8.0] tts.synthesize() tự round-robin model+key qua GeminiPool
         # (core/gemini_pool.py) + fallback gTTS cuối cùng bên trong — không
         # còn if/else REST-rồi-Live cứng ở đây nữa (xem CHANGELOG).
+        # [v0.8.1] 60s→90s: mỗi slot bên trong giờ tự bị chặn ở
+        # SLOT_TIMEOUT=20s (xem core/tts.py) nên 90s ở đây đủ chỗ thử
+        # ~3-4 slot + fallback gTTS trước khi bỏ tin (bug cũ: 60s không đủ
+        # thời gian cho pool cycle qua slot khác khi 1 slot bị treo — xem
+        # CHANGELOG [0.8.1]).
         try:
             raw_pcm = await asyncio.wait_for(
                 self.tts.synthesize(text_chunk, voice=voice, accent=accent),
-                timeout=60.0,
+                timeout=90.0,
             )
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError as e:
-            raise TTSError(f"TTS timeout (60s): {e}") from e
+            raise TTSError(f"TTS timeout (90s): {e}") from e
         return await pcm_to_pytgcalls(raw_pcm, speed=speed)
 
     # ── Chuẩn bị (TTS đoạn đầu + convert) 1 tin, KHÔNG phát ─────────────

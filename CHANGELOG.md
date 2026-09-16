@@ -2,6 +2,178 @@
 
 ---
 
+## [0.8.1] — 2026-09-16 — Fix "TTS timeout (60s)" kẹt cứng ở đúng 1 slot, không bao giờ cycle sang slot khác
+
+### Bug report (từ bro, log thật Railway sau khi deploy [0.8.0])
+Đúng mục checklist 🔴 QUAN TRỌNG đầu tiên trong ROADMAP [0.8.0] ("nghe
+thử vài tin, xem log `[TTS/Pool]` xác nhận có xoay qua nhiều model/key
+không") — kết quả: KHÔNG ổn định. Bro nghe live thấy nhạc nền phát xong
+không đọc tiếp, log báo lỗi speak tin, một lúc sau nghe chime nhưng
+không đọc, có lúc đọc cụt. Log gửi kèm cho thấy pattern lặp lại:
+```
+02:54:14 [INFO] Gộp 15 tin thành 1 lượt đọc (4927 ký tự).
+... (im lặng đúng 60s, KHÔNG có dòng [TTS/Pool] ... fail nào) ...
+02:55:14 [ERROR] Lỗi phát tin '...': TTS timeout (60s):
+```
+Lặp lại y hệt ở 03:29:50, 03:30:50, 03:33:36, 03:35:30.
+
+### Nguyên nhân (xác nhận từ log, không phải đoán)
+`keys=76` × 4 model = 304 slot khả dụng trong `GeminiPool`, nhưng
+`synthesize()` [0.8.0] không hề có timeout riêng cho TỪNG lần thử 1 slot
+(model, key) — hoàn toàn phụ thuộc vào timeout NGOÀI CÙNG 60s ở
+`news_engine.py`/`news_digest.py`:
+- `_call_rest_sync()`: `requests.post(..., timeout=60)` — bằng ĐÚNG
+  outer timeout, nên 1 key REST bị treo (network chậm/key có vấn đề)
+  chiếm trọn 60s.
+- `_call_live()`: KHÔNG có timeout nào cả — nếu Live API không trả
+  `turn_complete`, `session.receive()` treo vô thời hạn.
+→ Log KHÔNG có bất kỳ dòng `[TTS/Pool] model=... key=... fail` nào
+trước khi "TTS timeout (60s)" nổ ra — bằng chứng pool CHƯA TỪNG thử tới
+slot thứ 2, kẹt cứng ở đúng slot đầu tiên suốt 60s cho tới khi outer
+timeout ép huỷ. Thiết kế round-robin coi như vô dụng trong tình huống
+này. Bản trước [0.8.0] ít lộ hơn vì tách 2 budget riêng (REST 45s + Live
+35s độc lập) nên 1 nhánh treo không ăn hết budget của nhánh kia.
+
+### Đã chốt trước khi sửa (hỏi & xác nhận với bro)
+- Thêm timeout riêng cho MỖI lần thử 1 slot (model, key), hết thời gian
+  này mới coi là fail và chuyển slot khác → chọn **20s/slot** (gần với
+  budget REST/Live tách riêng trước đây, thử được ~3 slot).
+- Nâng timeout tổng ngoài cùng (`news_engine.py`/`news_digest.py`) từ
+  60s → **90s** để đủ chỗ thử ~3-4 slot + rơi xuống fallback gTTS trước
+  khi bỏ tin.
+
+### Đã sửa
+**`core/tts.py`**
+- Thêm hằng `SLOT_TIMEOUT = 20.0`.
+- `synthesize()`: bọc `asyncio.wait_for(..., timeout=SLOT_TIMEOUT)`
+  quanh CẢ 2 nhánh `_call_live()` và `_call_rest()` (trước đây Live
+  không timeout, REST timeout=60 trần bên trong `requests.post`).
+  Timeout riêng → `record_failure(is_rate_limit=False)` rồi
+  `pick_slot()` lấy NGAY slot khác (không chờ lại 5s, giữ đúng behavior
+  cũ cho các lần thử lại sau lần đầu).
+
+**`core/news_engine.py::_synth_and_convert()`**
+- `timeout=60.0` → `timeout=90.0`.
+- `TTSError(f"TTS timeout (60s): ...")` → `TTSError(f"TTS timeout (90s): ...")`.
+- Đây là điểm gọi DUY NHẤT của `tts.synthesize()` trong file này — mọi
+  nhánh lỗi bro thấy trong log ("Lỗi phát tin", "Lỗi synth đoạn kế tiếp
+  giữa 1 tin", "Lỗi chuẩn bị tin sau nhạc nền") đều đi qua đúng hàm này
+  nên sửa 1 chỗ là đồng bộ hết, không sót nhánh nào.
+
+**`core/news_digest.py::_synth_digest_chunk()`**
+- Cùng pattern y hệt `news_engine.py` (2 nơi cùng gọi chung 1 điểm vào
+  `tts.synthesize()` từ [0.8.0]) — đồng bộ `timeout=60.0` → `90.0` và
+  message lỗi `"TTS timeout (60s) [digest]"` → `"TTS timeout (90s)
+  [digest]"` cho khớp.
+
+### Verify
+- Đối chiếu diff: CHỈ 3 file trên bị đổi, không file nào khác trong
+  project bị đụng tới (không refactor lan, không đổi behavior ngoài
+  scope).
+- `python3 -m py_compile` cả 3 file — PASS, không lỗi cú pháp.
+- Đã xác nhận `core/gemini_pool.py` (không đổi) có đủ `pick_slot()`,
+  `wait_and_pick()`, `record_success()`, `record_failure()` khớp với
+  cách `tts.py` mới gọi — không cần sửa gì thêm ở đây.
+- 🔴 Chưa test được gọi mạng thật (Gemini API/gTTS ngoài domain
+  whitelist sandbox) — cần bro deploy Railway nghe thử.
+
+### Cần bro tự verify trên Railway
+- Khi 1 slot bị treo, log có xuất hiện dòng
+  `[TTS/Pool] model=... key=... slot timeout (20s) → chuyển slot khác.`
+  trong vòng ~20s (KHÔNG phải im lặng 60-90s như trước) không.
+- Tình huống 1-2 slot đầu chết nhưng slot thứ 3-4 sống — có nghe được
+  bản tin đọc bình thường (chỉ trễ hơn ~20-40s) thay vì bị bỏ qua tin
+  hoàn toàn không.
+- Case xấu nhất (toàn bộ pool đều treo/rate-limit) — 90s có đủ để rơi
+  xuống gTTS và đọc được (dù giọng khác Kore) thay vì im lặng luôn
+  không.
+
+---
+
+## [0.8.0] — 2026-09-16 — Round-robin TTS đúng chuẩn (model + key) thay vì fallback REST→Live cố định, port từ project "VDDubb"
+
+### Bối cảnh (yêu cầu từ bro)
+Thiết kế TTS cũ chỉ dùng đúng 2 model cố định qua env (`TTS_MODEL` REST +
+`TTS_LIVE_MODEL` Live) — REST luôn thử trước, fail/timeout mới fallback
+Live cứng theo if/except. Round-robin THẬT SỰ chỉ áp dụng cho KEY
+(`_KeyPool` cũ), không áp dụng cho MODEL. Bro yêu cầu tận dụng lại cơ chế
+`GeminiPool` đã chạy ổn định trong project "VDDubb" (dubbing): round-robin
+CẢ model LẪN key theo weighted cycle, có rate-limit tracking riêng từng
+cặp (model, key).
+
+### Đã chốt trước khi code (hỏi & xác nhận với bro)
+- Bộ model: giữ đúng 4 model như VDDubb (2 live unlimited-rpm ưu tiên cao
+  + 2 REST rate-limited ưu tiên thấp, weighted cycle tự nhiên fallback).
+- Không lock model theo từng tin (khác VDDubb — VDDub lock model xuyên
+  suốt 1 job dub video để giữ giọng nhất quán; ReadAloud mỗi chunk tin
+  tức độc lập nên để tự do round-robin từng chunk).
+- Chờ tối đa 5s cho lần tìm slot ĐẦU TIÊN nếu chưa có slot rảnh; các lần
+  thử lại sau 1 slot fail thì lấy NGAY slot khác đang rảnh (không chờ
+  thêm 5s nữa mỗi lần).
+- Thêm gTTS (Google Translate TTS, free, không cần API key) làm fallback
+  CUỐI CÙNG khi cả 4 model × N key trong pool đều fail/rate-limit — chấp
+  nhận giọng đọc khác hẳn Kore, còn hơn im lặng.
+
+### Đã sửa
+**Mới:** `core/gemini_pool.py`
+- Port từ `managers/gemini_pool.py` của VDDubb — `SlotState` (rpm log +
+  interval throttle + `retry_after` backoff) theo từng cặp (model, key),
+  `GeminiPool` với weighted cycle round-robin qua `TTS_WEIGHTS`.
+- Bỏ phần Translation (VDDub dùng Gemini dịch, ReadAloud không cần) và bỏ
+  cơ chế `preferred_model`/lock-theo-job (theo quyết định trên).
+- `record_failure(is_rate_limit=True)`: block TOÀN BỘ model TTS của đúng
+  key đó (parse "retry in Xs" từ error, hoặc 60 phút nếu daily quota).
+  `is_rate_limit=False`: chỉ block đúng 1 slot (model, key) 60s.
+
+**Viết lại:** `core/tts.py`
+- Bỏ hẳn `_KeyPool` (round-robin key đơn thuần) + logic if/else
+  REST-rồi-Live cứng trong `synthesize_chunk()`/`synthesize_chunk_live()`.
+- API mới duy nhất: `GeminiTTS.synthesize(text_chunk, voice, accent)` —
+  xin slot từ `GeminiPool`, gọi Live hoặc REST tuỳ `model in
+  LIVE_TTS_MODELS`, fail thì `record_failure()` + xin slot khác ngay, hết
+  pool thì fallback `_call_gtts()` (gTTS → MP3 → decode PCM bằng ffmpeg
+  để khớp interface cũ, `pcm_to_pytgcalls()` không đổi gì).
+
+**Sửa gọi:** `core/news_engine.py::_synth_and_convert()`,
+`core/news_digest.py::_synth_digest_chunk()`
+- Cả 2 nơi giờ gọi chung 1 điểm vào `tts.synthesize()` (trước đây
+  `news_digest.py` cố tình COPY logic REST→Live riêng để tránh đụng
+  `news_engine.py` — giờ không còn lý do giữ 2 bản copy nữa vì cả 2 cùng
+  gọi thẳng `synthesize()`, không còn if/else phân nhánh ở tầng gọi).
+- Timeout nâng lên 60s (dùng chung cho cả luồng pool + fallback gTTS,
+  thay vì 45s REST + 35s Live tách rời như cũ).
+
+**Khác**
+- `requirements.txt`: thêm `gTTS==2.5.3`.
+- `config.py`: `TTS_MODEL`/`TTS_LIVE_MODEL` KHÔNG còn được đọc nữa (model
+  cụ thể giờ hardcode trong `gemini_pool.py`) — giữ lại 2 dòng đọc env cũ
+  (không phá `.env.example`/Railway hiện có) nhưng có comment rõ KHÔNG
+  còn tác dụng.
+
+### Verify (mock test, không gọi mạng thật vì sandbox không có domain
+Google trong whitelist)
+- `pick_slot()` xoay đúng cả model lẫn key theo trọng số.
+- `record_failure(is_rate_limit=True)` block đúng toàn bộ model của 1
+  key, không ảnh hưởng key khác.
+- `record_failure(is_rate_limit=False)` chỉ block đúng 1 slot.
+- `wait_and_pick(timeout=5.0)` trả `None` đúng sau ~5s khi hết slot.
+- `synthesize()`: thử đúng hết 4×N slot (mock fail toàn bộ) rồi mới rơi
+  xuống gTTS, không lặp vô hạn, không bỏ sót slot; dừng ngay khi có 1
+  slot thành công, không thử thêm slot thừa.
+- gTTS thật (network call tới `translate.google.com`) KHÔNG test được
+  trong sandbox (không nằm trong domain whitelist mạng) — bro deploy lên
+  Railway rồi test thật, gửi log nếu gTTS fail để check tiếp.
+
+### Cần bro tự verify trên Railway
+- Nghe thử vài tin xem có xoay qua đủ các model live/REST không (log
+  `[TTS/Pool] model=... key=...` sẽ hiện rõ model+key nào được dùng).
+- Trường hợp rate-limit thật (429) có đúng parse "retry in Xs" từ Google
+  không, hay rơi về mặc định 60s.
+- Trường hợp gTTS thật kích hoạt (cố tình để tất cả key sai/hết quota để
+  test) — giọng đọc, độ trễ, và ffmpeg decode MP3→PCM có ổn không.
+
+---
+
 ## [0.7.8] — 2026-09-15 — Fix traceback thô "Task exception was never retrieved" từ task prefetch TTS lỗi
 
 ### Bug report (từ bro, log thật Railway)
