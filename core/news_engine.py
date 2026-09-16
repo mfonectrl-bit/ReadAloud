@@ -89,6 +89,14 @@ class NewsEngine:
         self._chunk_accent = ""
         self._chunk_speed = 1.0
 
+        # [v0.9.2] Task TTS đang chạy cho tin HIỆN TẠI (nếu có) + counter
+        # fail liên tiếp của nó — dùng cho 2 cơ chế đã chốt 2026-09-16:
+        # (a) sau 3 lần fail liên tiếp thì mở nhạc nền tạm trong lúc chờ,
+        # (b) tin mới tới thì huỷ nỗ lực TTS tin cũ đang chờ (ưu tiên tin
+        # mới hơn). Xem _interrupt_music_and_speak() + handle_new_message().
+        self._current_tts_task: Optional["asyncio.Task"] = None
+        self._tts_fail_counter: Optional[list] = None
+
         # [v0.6.3] Tự pause/resume khi vắng/có người nghe thật (không tính
         # userbot) — xem on_listener_change(). Banner "Phát trực tiếp"
         # KHÔNG bao giờ bị tắt bởi cơ chế này (không gọi voice.stop()/leave).
@@ -160,7 +168,20 @@ class NewsEngine:
             return added
 
         if self._advancing or self._playing_chime:
-            log.info(f"[{self.channel_id}] Đang advancing/chime — chỉ xếp hàng, không play_next chồng.")
+            # [v0.9.2, điểm 5 đã chốt 2026-09-16] Nếu tin trước đang KẸT
+            # chờ TTS (không phải đang chime, không phải đang advance vì
+            # lý do khác) → tin mới ưu tiên hơn, huỷ nỗ lực TTS tin cũ
+            # ngay (task bị huỷ → _interrupt_music_and_speak() của tin cũ
+            # tự coi như tin đó fail, rơi xuống play_next_sequential() —
+            # nhặt đúng tin mới này từ hàng đợi). KHÔNG tự gọi lại
+            # _interrupt_music_and_speak() ở đây để tránh 2 luồng cùng
+            # đọc — để đúng 1 luồng (của tin cũ) xử lý tiếp sau khi huỷ.
+            if self._current_tts_task and not self._current_tts_task.done():
+                log.info(f"[{self.channel_id}] Tin mới (guid={guid}) tới trong lúc tin cũ "
+                         f"đang chờ TTS — huỷ nỗ lực tin cũ, ưu tiên tin mới.")
+                self._current_tts_task.cancel()
+            else:
+                log.info(f"[{self.channel_id}] Đang advancing/chime — chỉ xếp hàng, không play_next chồng.")
             return added
         now_playing = await self.state.get_now_playing()
         if now_playing:
@@ -241,31 +262,28 @@ class NewsEngine:
                       f"(đã đọc để tránh traceback thô, xử lý thật ở nơi "
                       f"tiêu thụ kết quả nếu còn cần dùng tới): {exc}")
 
-    async def _synth_and_convert(self, text_chunk: str, voice: str, accent: str, speed: float) -> bytes:
-        # [v0.8.0] tts.synthesize() tự round-robin model+key qua GeminiPool
-        # (core/gemini_pool.py) + fallback gTTS cuối cùng bên trong — không
-        # còn if/else REST-rồi-Live cứng ở đây nữa (xem CHANGELOG).
-        # [v0.9.0] 90s→110s: synthesize() giờ tự giới hạn vòng quét
-        # GeminiPool ở GEMINI_POOL_BUDGET=65s (xem core/tts.py) rồi MỚI rơi
-        # xuống gTTS — outer timeout ở đây phải đủ rộng để KHÔNG cắt ngang
-        # đúng lúc nhánh gTTS đang chạy (bug cũ [0.8.1]: outer timeout 90s
-        # từng huỷ NGANG cả synthesize(), khiến nhánh gTTS fallback bên
-        # trong không bao giờ kịp chạy — tin bị bỏ hoàn toàn thay vì đọc
-        # bằng giọng gTTS). 110s = 65s ngân sách Gemini + dư ~45s cho
-        # gTTS network call + decode ffmpeg + biên an toàn.
+    async def _synth_and_convert(self, text_chunk: str, voice: str, accent: str, speed: float,
+                                  fail_counter: Optional[list] = None) -> bytes:
+        # [v0.9.2] tts.synthesize() giờ tự giới hạn trong TTS_MAX_WAIT=300s
+        # (5 phút, xem core/tts.py) — KHÔNG còn gTTS fallback (bro xác nhận
+        # lại 2026-09-16), nên outer timeout ở đây chỉ cần khớp đúng 300s
+        # làm trần an toàn cuối cùng, không cần dư thêm cho nhánh gTTS nữa.
+        # Điểm 3 đã chốt: nếu treo thật sự chạm trần này, log phải RÕ RÀNG.
         try:
             raw_pcm = await asyncio.wait_for(
-                self.tts.synthesize(text_chunk, voice=voice, accent=accent),
-                timeout=110.0,
+                self.tts.synthesize(text_chunk, voice=voice, accent=accent, fail_counter=fail_counter),
+                timeout=300.0,
             )
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError as e:
-            raise TTSError(f"TTS timeout (110s): {e}") from e
+            log.error(f"[{self.channel_id}] TTS CHẠM TRẦN AN TOÀN 300s (5 phút) mà chưa xong "
+                      f"— huỷ, bỏ qua tin này. text preview={text_chunk[:60]!r}")
+            raise TTSError(f"TTS timeout (300s): {e}") from e
         return await pcm_to_pytgcalls(raw_pcm, speed=speed)
 
     # ── Chuẩn bị (TTS đoạn đầu + convert) 1 tin, KHÔNG phát ─────────────
-    async def _prepare_item_audio(self, item: dict) -> Optional[tuple]:
+    async def _prepare_item_audio(self, item: dict, fail_counter: Optional[list] = None) -> Optional[tuple]:
         text = clean_for_speech(build_reading_text(item.get("text", "")))
         if not text:
             log.warning(f"[{self.channel_id}] Tin rỗng, bỏ qua: {item.get('guid')}")
@@ -284,7 +302,7 @@ class NewsEngine:
             return None
 
         try:
-            pcm_48k = await self._synth_and_convert(chunks[0], voice, accent, speed)
+            pcm_48k = await self._synth_and_convert(chunks[0], voice, accent, speed, fail_counter=fail_counter)
         except (TTSError, VoiceManagerError, AudioConvertError, OSError) as e:
             preview = item.get("text", "")[:60]
             log.error(f"[{self.channel_id}] Lỗi phát tin '{preview}': {e}")
@@ -345,12 +363,52 @@ class NewsEngine:
         finally:
             self._playing_chime = False
 
-        # 3. Chuẩn bị TTS audio tin tức
+        # 3. Chuẩn bị TTS audio tin tức — chạy như task RIÊNG (không await
+        # thẳng) để (a) có thể bị huỷ khi tin mới tới ưu tiên hơn (điểm 5,
+        # xem handle_new_message()), (b) poll được fail_counter để biết
+        # khi nào cần mở nhạc nền tạm (điểm 2).
+        fail_counter = [0]
+        self._tts_fail_counter = fail_counter
+        self._current_tts_task = asyncio.create_task(
+            self._prepare_item_audio(item, fail_counter=fail_counter)
+        )
+        music_resumed_for_wait = False
         try:
-            prepared = await self._prepare_item_audio(item)
+            while True:
+                try:
+                    prepared = await asyncio.wait_for(
+                        asyncio.shield(self._current_tts_task), timeout=0.5
+                    )
+                    break
+                except asyncio.TimeoutError:
+                    # Task TTS chưa xong sau 0.5s — chưa fail hẳn, chỉ đang
+                    # chờ. [Điểm 2 đã chốt 2026-09-16] Sau 3 lần fail liên
+                    # tiếp (đếm qua fail_counter, KHÔNG tính theo giây) thì
+                    # mở nhạc nền tạm để tránh im lặng, TTS xong lúc nào thì
+                    # cắt nhạc phát tin lúc đó (xem dưới).
+                    if fail_counter[0] >= 3 and not self._playing_music and not music_resumed_for_wait:
+                        log.info(f"[{self.channel_id}] TTS fail {fail_counter[0]} lần liên tiếp "
+                                 f"— mở nhạc nền tạm trong lúc chờ.")
+                        try:
+                            await self.voice.resume(self.channel_id)
+                            music_resumed_for_wait = True
+                            self._playing_music = True
+                        except Exception as e:
+                            log.warning(f"[{self.channel_id}] Không mở được nhạc nền tạm: {e}")
+                    continue
+        except asyncio.CancelledError:
+            # [Điểm 5] Bị huỷ vì tin mới ưu tiên hơn — KHÔNG phải lỗi TTS,
+            # bỏ qua êm tin này, rơi xuống play_next_sequential() bên dưới
+            # để nhặt đúng tin mới từ hàng đợi.
+            log.info(f"[{self.channel_id}] Tin '{item.get('guid')}' bị huỷ do tin mới ưu tiên hơn.")
+            await self.state.set_now_playing(None)
+            prepared = None
         except (TTSError, VoiceManagerError, AudioConvertError, OSError) as e:
             log.error(f"[{self.channel_id}] Lỗi chuẩn bị tin '{item.get('guid')}': {e}")
             prepared = None
+        finally:
+            self._current_tts_task = None
+            self._tts_fail_counter = None
 
         if not prepared:
             # [Fix] Giảm _ignore_stream_ends đã tăng cho chime — chime đã phát
@@ -358,13 +416,29 @@ class NewsEngine:
             # sẽ không bao giờ được kích hoạt để tự giảm. Nếu không giảm ở đây,
             # on_stream_end tiếp theo (từ nhạc nền hoặc bài kế) bị nuốt oan.
             self._ignore_stream_ends = max(0, self._ignore_stream_ends - 1)
-            log.warning(f"[{self.channel_id}] Tin lỗi TTS, thử chuyển tin tiếp theo hoặc bật lại nhạc nền...")
+            # [v0.9.2] Dù bị huỷ vì tin mới (điểm 5) hay TTS fail hẳn (điểm
+            # 2, nhạc nền tạm có thể đã đang phát) — luôn thử
+            # play_next_sequential() ngay để nhặt tin kế (VD đúng tin mới
+            # vừa huỷ tin cũ để nhường chỗ) thay vì để nhạc nền tạm phát
+            # tiếp vô thời hạn. self._playing_music đã phản ánh đúng trạng
+            # thái nhạc nền tạm (nếu có) nên không bị bật trùng.
+            log.warning(f"[{self.channel_id}] Tin lỗi TTS/bị huỷ, thử chuyển tin tiếp theo hoặc bật lại nhạc nền...")
             ok = await self.play_next_sequential()
             if not ok and not self._playing_music:
                 await self._play_background_music()
             return
 
         pcm_48k, chunks_rest, voice, accent, speed = prepared
+
+        # Nhạc nền tạm đã mở lúc chờ (điểm 2) nhưng TTS rốt cuộc THÀNH
+        # CÔNG — cắt nhạc lại trước khi phát tin, đúng ý bro "TTS xong lúc
+        # nào thì cắt nhạc phát tin lúc đó".
+        if music_resumed_for_wait:
+            try:
+                await self.voice.pause(self.channel_id)
+            except Exception as e:
+                log.warning(f"[{self.channel_id}] Không tắt được nhạc nền tạm trước khi đọc tin: {e}")
+            self._playing_music = False
 
         # 4. Bắt đầu đọc tin
         self._chunk_queue = chunks_rest

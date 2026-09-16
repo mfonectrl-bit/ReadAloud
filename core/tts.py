@@ -2,38 +2,47 @@
 """
 core/tts.py — Gemini TTS qua GeminiPool (round-robin model + key).
 
-[v0.8.0] Thay đổi thiết kế: TRƯỚC đây chỉ có đúng 1 model REST (TTS_MODEL)
-+ 1 model Live (TTS_LIVE_MODEL) cố định qua env, gọi REST trước rồi mới
-fallback Live nếu fail — KHÔNG round-robin model thật, chỉ round-robin KEY
-(_KeyPool cũ). Chuyển sang dùng core/gemini_pool.py để round-robin CẢ model
-LẪN key, có rate-limit tracking riêng từng cặp (model, key).
+[v0.9.2] Thiết kế lại synthesize() theo ĐÚNG cơ chế `tts_gemini()` của
+VDDubb (workers/tts_worker.py) — đã verify chạy production ổn định thật
+(log VDDubb 2026-09-16: dính quota lỗi thật 2 lần liên tiếp lúc 07:35:00,
+tự chuyển key/model trong <1s, không gây gián đoạn). Bro xác nhận
+2026-09-16: port lại cơ chế có sẵn, không bịa thêm.
 
-[v0.9.0] core/gemini_pool.py đã bỏ hẳn "weighted cycle" (mix cả 4 model
-theo trọng số, gây bug thứ tự Live-trước-REST — xem CHANGELOG), thay bằng
-priority sweep tuần tự đúng yêu cầu: 2 model REST thử hết key trước, hết
-mới rơi xuống 2 model Live. `synthesize()` ở dưới không đổi cách gọi
-`pick_slot()`/`record_failure()` — chỉ bản thân pool đổi thứ tự trả về.
+Thay đổi so với [v0.9.1]:
+  - Bỏ SLOT_TIMEOUT=8s cứng (chưa từng áp dụng đúng, là nguyên nhân bug
+    "hàng loạt key lỗi" bro báo) → per-attempt timeout giờ = TTS_TIMEOUT_
+    SEC=60s cho REST (y hệt VDDubb), Live = min(60s, thời gian còn lại
+    tới deadline - 1s) — đúng công thức VDDubb dùng ở _call_live_tts().
+  - Bỏ GEMINI_POOL_BUDGET=65s (khiến 1 tin chỉ kịp thử ~8 slot rồi bỏ
+    cuộc oan) → 1 deadline TỔNG duy nhất TTS_MAX_WAIT=300s (5 phút) cho
+    cả lượt synthesize(), y hệt GEMINI_TTS_MAX_WAIT của VDDubb.
+  - Quyết định "khi nào chuyển model" chuyển từ pool (global streak) sang
+    ĐÚNG NƠI VDDubb đặt: đếm fail liên tiếp riêng cho LƯỢT GỌI này
+    (max_fails = min(max(n_keys*4, 12), 20) — công thức y hệt VDDubb),
+    đủ ngưỡng thì chuyển sang model kế trong TTS_PRIORITY qua
+    gemini_pool.next_model_in_chain(). KHÔNG dùng Redis lock/generation
+    counter như VDDubb vì ReadAloud chạy 1 process/asyncio, mỗi lượt
+    synthesize() chỉ có đúng 1 coroutine xử lý — không có race giữa
+    nhiều worker như VDDubb (multi-process qua Redis queue), nên biến
+    local là đủ, không cần state phân tán.
+  - Backoff giữa các lần fail: random.uniform(0.3, 1.5)s — y hệt số VDDubb
+    đang dùng thật (workers/tts_worker.py dòng ~1222), thay vì pick lại
+    ngay lập tức không nghỉ như bản cũ.
+  - fail_counter (param mới, optional): list 1 phần tử, tăng +1 mỗi lần
+    1 attempt fail — CHỈ để news_engine.py đọc ngoài (không chờ) hòng biết
+    "đã fail mấy lần liên tiếp" cho cơ chế mở nhạc nền tạm (điểm 2 bro đã
+    chốt) — không ảnh hưởng logic retry bên trong hàm này.
+  - VẪN giữ nguyên [v0.9.1]: KHÔNG có fallback gTTS (bro xác nhận lại
+    2026-09-16: giọng gTTS nghe không phù hợp) — hết model/deadline thì
+    raise TTSError thẳng cho caller (news_engine.py đã bắt sẵn).
 
-Luồng synthesize():
-  1. Xin 1 slot (model, key) từ GeminiPool (chờ tối đa 5s nếu chưa có slot
-     rảnh — xem GeminiPool.wait_and_pick()).
-  2. Gọi đúng slot đó — Live API nếu model thuộc LIVE_TTS_MODELS, REST
-     generateContent nếu không.
-  3. Fail → record_failure() lên pool (rate-limit sẽ block cả model đó
-     trên key vừa dùng), rồi xin slot KHÁC ngay (không chờ thêm 5s nữa —
-     chỉ chờ 5s cho LẦN ĐẦU tìm slot, các lần thử lại sau đó lấy ngay slot
-     đang rảnh nếu có).
-  4. Nếu pool cạn slot (không model/key nào dùng được) → raise TTSError,
-     KHÔNG còn fallback gTTS (bỏ ở [v0.9.1] theo yêu cầu bro — giọng gTTS
-     nghe không nổi). Caller (news_engine.py/news_digest.py) đã bắt sẵn
-     TTSError: log lỗi + notify user + bỏ qua tin đó, không cần sửa thêm.
-
-Output: luôn trả PCM s16le mono theo config.TTS_SAMPLE_RATE — core/
-audio_convert.py sẽ resample lại đúng 48kHz PyTgCalls cần.
+Output: luôn trả PCM s16le mono theo config.TTS_SAMPLE_RATE.
 """
 import asyncio
 import base64
 import functools
+import random
+import time
 from typing import Optional
 
 import requests
@@ -41,48 +50,27 @@ from google import genai
 from google.genai import types as genai_types
 
 from config import GEMINI_API_KEYS, TTS_VOICE, TTS_SAMPLE_RATE
-from core.gemini_pool import get_gemini_pool, LIVE_TTS_MODELS, TTS_QUOTA
+from core.gemini_pool import get_gemini_pool, LIVE_TTS_MODELS, next_model_in_chain
 from logger import get_logger
 
 log = get_logger("tts")
 
-# [v0.8.1] Timeout riêng cho MỖI lần thử 1 slot (model, key) — bug v0.8.0:
-# _call_live() không có timeout nào cả, _call_rest() có timeout=60s BẰNG
-# ĐÚNG outer timeout cũ ở news_engine.py/news_digest.py → 1 slot treo
-# (network chậm/key có vấn đề) chiếm trọn budget, synthesize() không bao
-# giờ kịp cycle sang slot khác.
-#
-# [v0.9.0] 20s → 8s. Bro chỉ ra đúng: 429/lỗi HTTP thật trả về gần như NGAY
-# LẬP TỨC (dưới 1-2s) — SLOT_TIMEOUT không có tác dụng "chống 429" (429 tự
-# fail nhanh, không cần timeout mới bắt được), nó CHỈ có tác dụng chặn
-# trường hợp treo mạng/Live không trả turn_complete. Để 20s quá lớn cho
-# việc đó — với hàng chục/hàng trăm key cần quét qua khi 1 model bị lỗi
-# hàng loạt, mỗi lần treo tốn 20s làm budget cạn sau vài slot, không bao
-# giờ quét hết nổi 1 model 76 key. 8s vẫn đủ rộng rãi cho 1 call REST/Live
-# bình thường (thực tế ~1-3s) nhưng cắt treo nhanh hơn nhiều để còn thời
-# gian thử các key/model khác.
-SLOT_TIMEOUT = 8.0
+# [v0.9.2] Timeout 1 lần gọi REST — y hệt TTS_TIMEOUT_SEC của VDDubb.
+REST_ATTEMPT_TIMEOUT = 60.0
 
-# [v0.9.0] Ngân sách thời gian NỘI BỘ cho toàn bộ vòng lặp quét GeminiPool
-# (tất cả các slot, mọi model/key) — tách riêng khỏi outer timeout ở
-# news_engine.py/news_digest.py. Đặt trần nội bộ thấp hơn outer timeout một
-# khoảng an toàn để LUÔN tự dừng đúng lúc (raise TTSError) thay vì bị outer
-# timeout huỷ NGANG coroutine.
-#
-# [v0.9.1] Không còn fallback gTTS nên lý do "chừa thời gian cho gTTS chạy"
-# (bản cũ) không còn — nhưng vẫn giữ nguyên giá trị 65s: MAX_CONSECUTIVE_
-# FAIL_PER_MODEL (core/gemini_pool.py) mới là cơ chế chính giúp sweep rớt
-# nhanh xuống model kế khi 1 model die, budget này chỉ là trần an toàn cuối
-# cùng chặn vòng lặp chạy vô hạn. Không đổi vì ngoài scope yêu cầu.
-GEMINI_POOL_BUDGET = 65.0
+# [v0.9.2] Trần tổng cho CẢ lượt synthesize() (mọi model/key cộng lại) —
+# y hệt GEMINI_TTS_MAX_WAIT của VDDubb. Đây là trần an toàn cuối cùng —
+# nếu chạm tới, log RÕ RÀNG (bro yêu cầu điểm 3) rồi raise TTSError, KHÔNG
+# âm thầm treo.
+TTS_MAX_WAIT = 300.0
+
+# [v0.9.2] Backoff ngẫu nhiên giữa các lần fail — y hệt số VDDubb đang
+# chạy thật, tránh hammer Gemini liên tục (gây 429 mới) mà cũng không tốn
+# thời gian chờ cố định như bản cũ.
+_BACKOFF_MIN, _BACKOFF_MAX = 0.3, 1.5
 
 _GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
-# Style instruction chèn vào ĐẦU text trước khi gửi Gemini TTS — đã verify
-# qua tài liệu chính thức Google (ai.google.dev/gemini-api/docs/speech-
-# generation): TTS 1 chiều hỗ trợ điều khiển accent/tone/pace bằng ngôn ngữ
-# tự nhiên qua prefix kiểu "Say cheerfully: <nội dung>", KHÔNG bị đọc thành
-# tiếng (model hiểu đây là instruction, không phải nội dung cần đọc).
 _ACCENT_INSTRUCTIONS = {
     "Northern": "Speak with a Northern Vietnamese accent (giọng miền Bắc chuẩn). ",
     "Southern": "Speak with a Southern Vietnamese accent (giọng miền Nam chuẩn). ",
@@ -128,9 +116,6 @@ class GeminiTTS:
     # ── Single-attempt call helpers (đúng 1 model + 1 key, không tự retry) ──
 
     def _call_rest_sync(self, text: str, voice: str, model: str, key: str) -> bytes:
-        """1 lần gọi REST generateContent, đúng 1 key/model. Raise TTSError
-        khi fail — KHÔNG tự xoay key/model ở đây, việc đó do synthesize()
-        + GeminiPool đảm nhiệm."""
         url = _GENERATE_URL.format(model=model)
         payload = {
             "contents": [{"parts": [{"text": text}]}],
@@ -142,7 +127,7 @@ class GeminiTTS:
             },
         }
         try:
-            resp = requests.post(url, params={"key": key}, json=payload, timeout=60)
+            resp = requests.post(url, params={"key": key}, json=payload, timeout=REST_ATTEMPT_TIMEOUT)
         except requests.RequestException as e:
             raise TTSError(f"Request lỗi: {e}") from e
         if resp.status_code == 429:
@@ -162,8 +147,6 @@ class GeminiTTS:
         return await loop.run_in_executor(None, fn)
 
     async def _call_live(self, text: str, voice: str, accent: str, model: str, key: str) -> bytes:
-        """1 lần gọi Live API (WebSocket), đúng 1 key/model — mở kết nối
-        riêng cho đoạn này (giống code cũ), KHÔNG tự xoay key/model."""
         text = _apply_accent(text, accent)
         read_prompt = _READ_PROMPT_TEMPLATE.format(text=text)
         client = genai.Client(api_key=key)
@@ -201,70 +184,98 @@ class GeminiTTS:
 
     # ── Public API ───────────────────────────────────────────────────────
 
-    async def synthesize(self, text_chunk: str, voice: str = "", accent: str = "") -> bytes:
-        """Tổng hợp giọng nói cho ĐÚNG 1 đoạn text (đã chia sẵn bởi caller,
-        xem text_utils.chunk_text) — round-robin qua GeminiPool (model +
-        key). Raise TTSError nếu cả 4 model đều cạn slot (không còn fallback
-        gTTS — bỏ ở [v0.9.1]). Trả PCM s16le mono @ TTS_SAMPLE_RATE, sẵn
-        sàng đưa vào pcm_to_pytgcalls()."""
+    async def synthesize(
+        self,
+        text_chunk: str,
+        voice: str = "",
+        accent: str = "",
+        fail_counter: Optional[list] = None,
+    ) -> bytes:
+        """Tổng hợp giọng nói cho ĐÚNG 1 đoạn text — round-robin qua
+        GeminiPool (model + key), y hệt cơ chế tts_gemini() của VDDubb.
+        Raise TTSError nếu hết deadline TTS_MAX_WAIT (5 phút) mà vẫn chưa
+        có audio — KHÔNG fallback gTTS.
+
+        fail_counter: nếu truyền vào (list 1 phần tử, [0] khởi tạo bởi
+        caller), sẽ được tăng +1 mỗi lần 1 attempt fail — news_engine.py
+        đọc giá trị này TỪ BÊN NGOÀI (không chờ) để quyết định mở nhạc
+        nền tạm sau N lần fail liên tiếp."""
         voice = voice or self.voice
-        # Trần cứng số lần thử — chỉ để chặn vòng lặp chạy vô hạn nếu có bug
-        # logic khác (không phải cơ chế chính); cơ chế chính giới hạn thời
-        # gian là GEMINI_POOL_BUDGET ở dưới.
-        max_attempts = len(TTS_QUOTA) * max(len(self.api_keys), 1)
+        n_keys = max(len(self.api_keys), 1)
+        # [v0.9.2] Công thức y hệt VDDubb: min(max(n_keys*4, 12), 20).
+        max_fails_per_model = min(max(n_keys * 4, 12), 20)
 
-        start_time = asyncio.get_event_loop().time()
-        slot = await self._pool.wait_and_pick(timeout=5.0)
-        attempts = 0
+        deadline = time.time() + TTS_MAX_WAIT
+        current_model: Optional[str] = None
+        fails_on_current_model = 0
         last_err: Optional[Exception] = None
+        attempts = 0
 
-        while slot is not None and attempts < max_attempts:
-            if asyncio.get_event_loop().time() - start_time >= GEMINI_POOL_BUDGET:
-                log.warning(
-                    f"[TTS/Pool] Hết ngân sách {GEMINI_POOL_BUDGET:.0f}s quét GeminiPool "
-                    f"(đã thử {attempts} slot, last_err={last_err}) → dừng sớm, bỏ qua tin này."
-                )
-                break
+        # Lần pick đầu tiên: quét từ đầu TTS_PRIORITY (chưa khoá model nào).
+        slot = await self._pool.wait_and_pick(timeout=5.0)
+        if slot:
+            current_model = slot[0]
+
+        while slot is not None and time.time() < deadline:
             model, ki, key = slot
             attempts += 1
+            remaining = deadline - time.time()
+            if remaining <= 2.0:
+                break
+            per_attempt_timeout = min(REST_ATTEMPT_TIMEOUT, remaining - 1.0)
+
             try:
-                # [v0.8.1] Bọc timeout riêng SLOT_TIMEOUT (20s) cho ĐÚNG 1
-                # lần thử này — trước đây không có (Live) hoặc bằng đúng
-                # outer timeout (REST=60s), khiến 1 slot treo là mất hết
-                # budget, không kịp cycle sang slot khác (xem CHANGELOG
-                # [0.8.1]).
                 if model in LIVE_TTS_MODELS:
                     pcm = await asyncio.wait_for(
                         self._call_live(text_chunk, voice, accent, model, key),
-                        timeout=SLOT_TIMEOUT,
+                        timeout=per_attempt_timeout,
                     )
                 else:
                     text_with_accent = _apply_accent(text_chunk, accent)
                     pcm = await asyncio.wait_for(
                         self._call_rest(text_with_accent, voice, model, key),
-                        timeout=SLOT_TIMEOUT,
+                        timeout=per_attempt_timeout,
                     )
                 await self._pool.record_success(model, ki)
                 return pcm
             except asyncio.CancelledError:
                 raise
             except asyncio.TimeoutError:
-                err_str = f"slot timeout ({SLOT_TIMEOUT:.0f}s)"
+                err_str = f"attempt timeout ({per_attempt_timeout:.0f}s)"
                 await self._pool.record_failure(model, ki, is_rate_limit=False, error_str=err_str)
-                log.warning(f"[TTS/Pool] model={model} key=...{key[-4:]} {err_str} → chuyển slot khác.")
+                log.warning(f"[TTS/Pool] model={model} key=...{key[-4:]} {err_str}")
                 last_err = TTSError(err_str)
-                slot = await self._pool.pick_slot()
             except Exception as e:
                 err_str = str(e)
                 is_rl = _is_rate_limit_error(err_str)
                 await self._pool.record_failure(model, ki, is_rate_limit=is_rl, error_str=err_str)
                 log.warning(f"[TTS/Pool] model={model} key=...{key[-4:]} fail (rate_limit={is_rl}): {e}")
                 last_err = e
-                # Không chờ lại 5s nữa — chỉ lấy NGAY slot khác nếu còn rảnh.
-                slot = await self._pool.pick_slot()
 
-        # Pool cạn slot (hết model/key rảnh, hoặc mọi slot đều vừa fail) →
-        # [v0.9.1] không còn fallback gTTS, raise thẳng cho caller xử lý
-        # (news_engine.py/news_digest.py đã bắt sẵn TTSError).
-        log.warning(f"[TTS/Pool] GeminiPool cạn slot (last_err={last_err}) → hết cách, bỏ qua tin này.")
-        raise TTSError(f"Toàn bộ Gemini pool (4 model) đều fail. Lỗi cuối: {last_err}")
+            if fail_counter is not None:
+                fail_counter[0] += 1
+            fails_on_current_model += 1
+
+            # [v0.9.2] Đủ ngưỡng fail trên model hiện tại → chuyển model kế
+            # trong TTS_PRIORITY (y hệt cơ chế VDDubb, đặt ở tts.py chứ
+            # không phải trong pool).
+            if fails_on_current_model >= max_fails_per_model:
+                nxt = next_model_in_chain(model)
+                if nxt:
+                    log.warning(
+                        f"[TTS/Pool] model={model} fail {fails_on_current_model} lần liên tiếp "
+                        f"→ chuyển sang model kế: {nxt}"
+                    )
+                    current_model = nxt
+                    fails_on_current_model = 0
+                else:
+                    log.warning(f"[TTS/Pool] model={model} fail {fails_on_current_model} lần, "
+                                f"đã là model cuối trong chain — không còn model để chuyển.")
+
+            # Backoff ngẫu nhiên trước khi thử slot kế — y hệt VDDubb.
+            await asyncio.sleep(random.uniform(_BACKOFF_MIN, _BACKOFF_MAX))
+            slot = await self._pool.wait_and_pick(timeout=5.0, locked_model=current_model)
+
+        log.warning(f"[TTS/Pool] Hết deadline {TTS_MAX_WAIT:.0f}s hoặc cạn slot "
+                    f"(đã thử {attempts} lần, last_err={last_err}) → hết cách, bỏ qua tin này.")
+        raise TTSError(f"Toàn bộ Gemini pool (4 model) đều fail trong {TTS_MAX_WAIT:.0f}s. Lỗi cuối: {last_err}")
