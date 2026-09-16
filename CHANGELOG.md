@@ -2,6 +2,22 @@
 
 ---
 
+## [0.9.8] — 2026-09-16 — Sau chime phát lại ngay bài nhạc đang dở (không download bài mới)
+
+### Yêu cầu
+Sau chime chờ TTS lâu → im. Cần: chime xong phát tiếp **cùng bài nhạc**
+đang dở ngay; chỉ download bài kế khi **hết bài** tự nhiên.
+
+### Đã sửa (`core/news_engine.py`)
+- `_current_music_path`: nhớ path bài đang phát.
+- `_play_background_music(force_new=False)`: phát lại path hiện tại, không
+  `pick_random`/download.
+- `force_new=True` chỉ khi hết bài tự nhiên (`on_stream_end` was_music).
+- `_interrupt_music_and_speak`: sau chime → phát lại nhạc ngay, TTS chạy
+  song song; TTS xong mới cắt nhạc đọc tin.
+
+---
+
 ## [0.9.7] — 2026-09-16 — Fix im lặng khi nhiều tin dồn + nhạc tạm không phát
 
 ### Bug (log Railway)

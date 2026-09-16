@@ -12,6 +12,7 @@ core/news_engine.py — Bộ não điều phối việc đọc tin cho 1 kênh:
   - Mỗi channel_id có 1 NewsEngine riêng, chạy độc lập.
 """
 import asyncio
+import os
 import re
 import random
 from typing import Optional
@@ -79,6 +80,9 @@ class NewsEngine:
         self.voice = voice
         self.music = music   # BackgroundMusicLibrary hoặc None
         self._playing_music = False
+        # [v0.9.8] Path bài nhạc đang/vừa phát — sau chime phát LẠI bài này
+        # (không pick_random/download bài mới). Chỉ đổi path khi hết bài tự nhiên.
+        self._current_music_path: Optional[str] = None
         self._playing_chime = False
         self._ignore_stream_ends = 0
         self._stream_end_lock = asyncio.Lock()
@@ -342,6 +346,7 @@ class NewsEngine:
                 log.warning(f"[{self.channel_id}] Không pause được nhạc nền: {e}")
 
         # 2. Chime báo tin mới tới hệ thống (1 lần — không chime giữa các tin)
+        was_playing_music = self._playing_music
         self._ignore_stream_ends += 1
         self._playing_chime = True
         try:
@@ -351,10 +356,21 @@ class NewsEngine:
         finally:
             self._playing_chime = False
 
-        # 3. [v0.9.4] Parallel TTS TOÀN bộ queue → _ready_buffer → phát tin đầu
+        # 3. [v0.9.8] Sau chime → phát LẠI ngay bài nhạc đang dở (cùng path,
+        # không pick_random/download). TTS chạy song song; xong thì cắt nhạc đọc tin.
+        music_resumed_for_wait = False
+        if was_playing_music or self._current_music_path:
+            try:
+                ok = await self._play_background_music(force_new=False)
+                if ok:
+                    music_resumed_for_wait = True
+                    log.info(f"[{self.channel_id}] Đã phát lại nhạc nền trong lúc chờ TTS.")
+            except Exception as e:
+                log.warning(f"[{self.channel_id}] Không phát lại được nhạc sau chime: {e}")
+
+        # 4. Parallel TTS (không block im lặng — nhạc đang phủ thời gian chờ)
         fail_counter = [0]
         self._tts_fail_counter = fail_counter
-        music_resumed_for_wait = False
         ready = None
         try:
             self._current_tts_task = asyncio.create_task(
@@ -367,20 +383,16 @@ class NewsEngine:
                     )
                     break
                 except asyncio.TimeoutError:
-                    if fail_counter[0] >= 3 and not self._playing_music and not music_resumed_for_wait:
-                        # [v0.9.7] Sau chime stream đã hết — resume() không còn gì
-                        # để resume → phải play_file nhạc nền lại.
-                        log.info(f"[{self.channel_id}] TTS fail {fail_counter[0]} lần liên tiếp "
-                                 f"— mở nhạc nền tạm trong lúc chờ.")
+                    # Nhạc đã bật từ bước 3; nếu vẫn chưa có nhạc thì thử lại.
+                    if (fail_counter[0] >= 3 and not self._playing_music
+                            and not music_resumed_for_wait):
+                        log.info(f"[{self.channel_id}] TTS fail {fail_counter[0]} lần — "
+                                 f"thử phát lại nhạc nền tạm.")
                         try:
-                            ok = await self._play_background_music()
-                            if ok:
+                            if await self._play_background_music(force_new=False):
                                 music_resumed_for_wait = True
-                            else:
-                                log.warning(f"[{self.channel_id}] Không mở được nhạc nền tạm "
-                                            f"(library trống hoặc music_muted).")
                         except Exception as e:
-                            log.warning(f"[{self.channel_id}] Không mở được nhạc nền tạm: {e}")
+                            log.warning(f"[{self.channel_id}] Không mở nhạc tạm: {e}")
                     continue
         except asyncio.CancelledError:
             log.info(f"[{self.channel_id}] Parallel TTS bị huỷ.")
@@ -397,22 +409,22 @@ class NewsEngine:
             log.warning(f"[{self.channel_id}] Không có tin TTS sẵn sàng — thử queue/nhạc nền.")
             ok = await self.play_next_sequential()
             if not ok and not self._playing_music:
-                await self._play_background_music()
+                await self._play_background_music(force_new=False)
             return
 
-        if music_resumed_for_wait:
+        # 5. TTS xong → cắt nhạc, đọc tin
+        if music_resumed_for_wait or self._playing_music:
             try:
                 await self.voice.pause(self.channel_id)
             except Exception as e:
                 log.warning(f"[{self.channel_id}] Không tắt được nhạc nền tạm: {e}")
             self._playing_music = False
 
-        # 4. Phát tin đầu (các tin còn lại trong _ready_buffer — on_stream_end lấy)
         item = ready["item"]
         pcm_48k = ready["pcm"]
         await self.state.set_now_playing(item)
         await self._refresh_panel(self.channel_id)
-        self._chunk_queue = None  # full-item PCM, không còn chunk lẻ
+        self._chunk_queue = None
         try:
             await asyncio.sleep(0.15)
             await self.voice.play_pcm(self.channel_id, pcm_48k, join_as_channel=True)
@@ -436,12 +448,25 @@ class NewsEngine:
             if owned:
                 self._playing_chime = False
 
-    async def _play_background_music(self) -> bool:
+    async def _play_background_music(self, *, force_new: bool = False) -> bool:
+        """Phát nhạc nền.
+        force_new=False (mặc định): ưu tiên phát lại `_current_music_path`
+        (cùng bài đang dở / vừa pause vì chime) — KHÔNG download bài mới.
+        force_new=True: hết bài tự nhiên → pick_random (có thể download).
+        """
         if not self.music:
             return False
         if await self.state.get_music_muted():
             return False
-        path = await self.music.pick_random()
+        path = None
+        if not force_new and self._current_music_path and os.path.exists(self._current_music_path):
+            path = self._current_music_path
+            log.info(f"[{self.channel_id}] Phát tiếp bài nhạc hiện tại: "
+                     f"{os.path.basename(path)}")
+        else:
+            path = await self.music.pick_random()
+            if path:
+                self._current_music_path = path
         if not path:
             return False
         try:
@@ -733,9 +758,11 @@ class NewsEngine:
                         self._playing_chime = False
                     ok = await self.play_next_sequential()
                     if not ok:
-                        await self._play_background_music()
+                        # Hết bài thật → mới pick/download bài kế
+                        await self._play_background_music(force_new=True)
                 else:
-                    await self._play_background_music()
+                    # Hết bài nhạc tự nhiên → download/pick bài kế
+                    await self._play_background_music(force_new=True)
             else:
                 # Hết 1 tin → tin kế KHÔNG chime (tin đã phân cách bằng
                 # "Global News Hubs"). Parallel buffer / queue.
