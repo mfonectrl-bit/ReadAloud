@@ -80,8 +80,7 @@ class NewsEngine:
         self.voice = voice
         self.music = music   # BackgroundMusicLibrary hoặc None
         self._playing_music = False
-        # [v0.9.8] Path bài nhạc đang/vừa phát — sau chime phát LẠI bài này
-        # (không pick_random/download bài mới). Chỉ đổi path khi hết bài tự nhiên.
+        # Path bài nhạc vừa/đang phát (đổi khi force_new / hết bài).
         self._current_music_path: Optional[str] = None
         self._playing_chime = False
         self._ignore_stream_ends = 0
@@ -489,29 +488,61 @@ class NewsEngine:
 
     async def _prepare_item_pcm_only(self, item: dict, voice: str, accent: str, speed: float,
                                       fail_counter: Optional[list] = None) -> Optional[bytes]:
-        """[v0.9.4] TTS parallel MỌI chunk của 1 tin, ghép thành 1 PCM.
-        Không set now_playing / panel (caller lo)."""
+        """[v0.9.16] TTS parallel MỌI chunk → 1 PCM đầy đủ.
+
+        Bug cũ: chunk giữa/cuối fail → `break` bỏ nốt phần còn lại
+        (thường mất 'Global News Hubs' ở chunk cuối). Nay: retry 2 lần/chunk,
+        không bỏ chunk sau khi chunk trước lỗi; chỉ fail cả tin nếu chunk 0
+        vẫn lỗi hoặc không còn chunk nào thành công.
+        """
         text = clean_for_speech(build_reading_text(item.get("text", "")))
         if not text:
             return None
         chunks = chunk_text(text, TTS_MAX_CHARS_PER_CALL)
         if not chunks:
             return None
+
+        async def _synth_one(c_idx: int, c_text: str) -> bytes:
+            last_err: Optional[Exception] = None
+            for attempt in range(2):
+                try:
+                    return await self._synth_and_convert(
+                        c_text, voice, accent, speed, fail_counter=fail_counter)
+                except Exception as e:
+                    last_err = e
+                    log.warning(
+                        f"[{self.channel_id}] TTS chunk {c_idx}/{len(chunks)} "
+                        f"guid={item.get('guid')} attempt={attempt + 1}/2: {e}"
+                    )
+                    if attempt == 0:
+                        await asyncio.sleep(1.0)
+            raise last_err if last_err else TTSError("chunk TTS fail")
+
         results = await asyncio.gather(
-            *[self._synth_and_convert(c, voice, accent, speed, fail_counter=fail_counter)
-              for c in chunks],
+            *[_synth_one(i, c) for i, c in enumerate(chunks)],
             return_exceptions=True,
         )
-        pcms = []
+        pcms: list = []
         for i, r in enumerate(results):
             if isinstance(r, Exception):
-                log.error(f"[{self.channel_id}] TTS chunk {i}/{len(chunks)} tin "
-                          f"{item.get('guid')}: {r}")
+                log.error(
+                    f"[{self.channel_id}] TTS chunk {i}/{len(chunks)} tin "
+                    f"{item.get('guid')} HẾT retry: {r}"
+                )
                 if i == 0:
                     return None
-                break
+                # Không break — vẫn lấy các chunk sau nếu thành công (tránh mất footer).
+                continue
             pcms.append(r)
-        return b"".join(pcms) if pcms else None
+
+        if not pcms:
+            return None
+        if len(pcms) < len(chunks):
+            log.warning(
+                f"[{self.channel_id}] Tin {item.get('guid')}: chỉ {len(pcms)}/{len(chunks)} "
+                f"chunk TTS OK — có thể thiếu phần cuối (vd Global News Hubs)."
+            )
+        return b"".join(pcms)
 
     async def _parallel_prepare_queue(self, fail_counter: Optional[list] = None) -> int:
         """[v0.9.7] Drain queue → TTS parallel từng tin (giữ FIFO).

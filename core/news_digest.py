@@ -194,11 +194,20 @@ class NewsDigestBuffer:
             async def _one(job):
                 item_slot, c_idx, tts_text = job
                 async with sem:
-                    try:
-                        pcm = await self._synth_digest_chunk(tts_text, voice, accent)
-                        return item_slot, c_idx, pcm, None
-                    except (TTSError, AudioConvertError) as e:
-                        return item_slot, c_idx, None, e
+                    last_err = None
+                    for attempt in range(2):
+                        try:
+                            pcm = await self._synth_digest_chunk(tts_text, voice, accent)
+                            return item_slot, c_idx, pcm, None
+                        except (TTSError, AudioConvertError) as e:
+                            last_err = e
+                            log.warning(
+                                f"[{self.channel_id}] [digest] TTS item={item_slot} "
+                                f"chunk={c_idx} attempt={attempt + 1}/2: {e}"
+                            )
+                            if attempt == 0:
+                                await asyncio.sleep(1.0)
+                    return item_slot, c_idx, None, last_err
 
             results = await asyncio.gather(*[_one(j) for j in jobs])
 

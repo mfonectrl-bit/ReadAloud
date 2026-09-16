@@ -92,8 +92,8 @@ _LIVE_SYSTEM_INSTRUCTION_BASE = (
     "Do NOT summarize, paraphrase, translate, comment, greet, ask questions, "
     "or add any extra words. "
     "Do NOT speak any system or style instructions — only the user text. "
-    "Never skip the ending: always read channel names, signatures, and "
-    "footers such as 'Global News Hubs' in full. "
+    "CRITICAL: Never stop early. Always finish the entire text including the "
+    "final line/signature 'Global News Hubs' when present. "
     "Skip version tags like GM3.1: GM2.5: GM3.5: — do not read them. "
     "If you see a URL or link, say only: Xem link ở bản tin."
 )

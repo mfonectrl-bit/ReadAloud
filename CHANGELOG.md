@@ -2,6 +2,26 @@
 
 ---
 
+## [0.9.16] — 2026-09-16 — Không cụt tin / mất Global News Hubs
+
+### Bug
+TTS chunk giữa/cuối fail → code `break` bỏ các chunk còn lại → tin bị cụt,
+thường mất dòng cuối "Global News Hubs".
+
+### Đã sửa
+- `_prepare_item_pcm_only`: retry 2 lần/chunk; **không break** khi 1 chunk lỗi;
+  vẫn ghép các chunk sau nếu OK; log nếu thiếu chunk.
+- Digest: retry 2 lần/chunk tương tự.
+- Live system instruction: nhấn mạnh đọc hết kể cả footer.
+
+### Rà soát
+- Nhạc force_new sau tin: ổn theo log.
+- REST-first + chunk 500: ổn.
+- RAM cao do file nhạc lớn (url_* 50–120MB) — không phải bug TTS; cache
+  cleanup đã chạy.
+
+---
+
 ## [0.9.15] — 2026-09-16 — Digest concurrent limit + nhạc bài mới sau tin
 
 ### Digest (`news_digest.py`)
