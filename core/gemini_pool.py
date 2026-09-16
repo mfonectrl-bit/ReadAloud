@@ -50,8 +50,8 @@ log = get_logger("gemini_pool")
 
 TTS_QUOTA: Dict[str, Dict[str, float]] = {
     # Rate-limited models (REST, thường): rpm=3, interval=20s
+    "gemini-3.1-flash-tts-preview":                  {"rpm": 3,    "interval": 20.0},    
     "gemini-2.5-flash-preview-tts":                  {"rpm": 3,    "interval": 20.0},
-    "gemini-3.1-flash-tts-preview":                  {"rpm": 3,    "interval": 20.0},
     # Unlimited RPM/RPD (Live) — không throttle interval
     "gemini-2.5-flash-native-audio-preview-12-2025": {"rpm": 9999, "interval": 0.0},
     "gemini-3.1-flash-live-preview":                 {"rpm": 9999, "interval": 0.0},
@@ -68,10 +68,11 @@ LIVE_TTS_MODELS: set = {
 # [v0.9.1] Đổi thứ tự 2 model Live theo yêu cầu bro: Live-3.1 thử trước
 # Live-2.5-native-audio (trước đây ngược lại) — không ảnh hưởng 2 model REST.
 TTS_PRIORITY: List[str] = [
-    "gemini-2.5-flash-preview-tts",                   # REST 1
-    "gemini-3.1-flash-tts-preview",                   # REST 2
     "gemini-3.1-flash-live-preview",                  # Live 1
     "gemini-2.5-flash-native-audio-preview-12-2025",  # Live 2
+    "gemini-3.1-flash-tts-preview",                   # REST 1    
+    "gemini-2.5-flash-preview-tts",                   # REST 2
+
 ]
 
 RETRY_AFTER_ERROR: float = 60.0
