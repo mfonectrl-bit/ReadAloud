@@ -168,20 +168,11 @@ class NewsEngine:
             return added
 
         if self._advancing or self._playing_chime:
-            # [v0.9.2, điểm 5 đã chốt 2026-09-16] Nếu tin trước đang KẸT
-            # chờ TTS (không phải đang chime, không phải đang advance vì
-            # lý do khác) → tin mới ưu tiên hơn, huỷ nỗ lực TTS tin cũ
-            # ngay (task bị huỷ → _interrupt_music_and_speak() của tin cũ
-            # tự coi như tin đó fail, rơi xuống play_next_sequential() —
-            # nhặt đúng tin mới này từ hàng đợi). KHÔNG tự gọi lại
-            # _interrupt_music_and_speak() ở đây để tránh 2 luồng cùng
-            # đọc — để đúng 1 luồng (của tin cũ) xử lý tiếp sau khi huỷ.
-            if self._current_tts_task and not self._current_tts_task.done():
-                log.info(f"[{self.channel_id}] Tin mới (guid={guid}) tới trong lúc tin cũ "
-                         f"đang chờ TTS — huỷ nỗ lực tin cũ, ưu tiên tin mới.")
-                self._current_tts_task.cancel()
-            else:
-                log.info(f"[{self.channel_id}] Đang advancing/chime — chỉ xếp hàng, không play_next chồng.")
+            # [v0.9.3] Khi đang có người nghe + nhiều tin dồn: CHỈ xếp hàng,
+            # KHÔNG huỷ TTS tin đang chuẩn bị. Huỷ (v0.9.2 điểm 5) khiến tin
+            # đã pop khỏi queue bị mất → chỉ còn tin cuối được đọc. FIFO đầy đủ.
+            log.info(f"[{self.channel_id}] Đang advancing/chime — tin mới (guid={guid}) "
+                     f"chỉ xếp hàng, không huỷ TTS / không play_next chồng.")
             return added
         now_playing = await self.state.get_now_playing()
         if now_playing:

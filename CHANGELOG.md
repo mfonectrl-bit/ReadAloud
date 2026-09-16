@@ -2,6 +2,34 @@
 
 ---
 
+## [0.9.3] — 2026-09-16 — Fix nhiều tin dồn chỉ đọc tin cuối (đang có người nghe)
+
+### Bug report
+Khi đang có người nghe, 5 tin tới gần như cùng lúc → app chỉ đọc tin cuối.
+(Idle/pause bỏ tin khi không ai nghe — giữ nguyên, đúng thiết kế.)
+
+### Reproduce
+Người đang nghe + N tin tới trong lúc TTS/chime/advancing đang chạy.
+
+### Nguyên nhân
+handle_new_message() (v0.9.2 điểm 5): tin mới tới lúc `_current_tts_task`
+chạy → `cancel()` TTS tin trước. Tin đó đã `queue_pop` rồi → mất hẳn.
+Cancel lặp → chỉ còn tin cuối sống sót.
+
+### Đã sửa (đúng scope)
+**core/news_engine.py** — `handle_new_message()`:
+- Bỏ nhánh `_current_tts_task.cancel()` khi tin mới tới lúc advancing/chime.
+- Chỉ xếp hàng (queue_push đã chạy trước đó), không huỷ TTS, không play_next chồng.
+- FIFO: tin đã pop tiếp tục TTS; tin sau nằm queue → đọc tuần tự / coalesce.
+
+Không đụng idle-skip, không đụng coalesce, không refactor.
+
+### Verify
+- py_compile / ast.parse PASS
+- Grep: không còn cancel TTS trong handle_new_message
+
+---
+
 ## [0.9.2] — 2026-09-16 — Fix ImportError next_model_in_chain + locked_model support
 
 ### Bug report
