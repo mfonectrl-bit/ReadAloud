@@ -49,7 +49,14 @@ from google import genai
 from google.genai import types as genai_types
 
 from config import GEMINI_API_KEYS, TTS_VOICE, TTS_SAMPLE_RATE
-from core.gemini_pool import get_gemini_pool, LIVE_TTS_MODELS, next_model_in_chain
+from core.gemini_pool import (
+    get_gemini_pool,
+    LIVE_TTS_MODELS,
+    next_model_in_chain,
+    LIVE_SEMAPHORE,
+    LIVE_MAX_FAILS_BEFORE_SWITCH,
+    REST_MAX_FAILS_BEFORE_SWITCH,
+)
 from logger import get_logger
 
 log = get_logger("tts")
@@ -212,8 +219,6 @@ class GeminiTTS:
         nền tạm sau N lần fail liên tiếp."""
         voice = voice or self.voice
         n_keys = max(len(self.api_keys), 1)
-        # [v0.9.6] Vét ĐỦ mọi key của model hiện tại rồi mới sang model kế.
-        max_fails_per_model = n_keys
 
         deadline = time.time() + TTS_MAX_WAIT
         current_model: Optional[str] = None
@@ -233,15 +238,20 @@ class GeminiTTS:
             if remaining <= 2.0:
                 await self._pool.release_key(ki)
                 break
-            base_timeout = LIVE_ATTEMPT_TIMEOUT if model in LIVE_TTS_MODELS else REST_ATTEMPT_TIMEOUT
+            is_live = model in LIVE_TTS_MODELS
+            base_timeout = LIVE_ATTEMPT_TIMEOUT if is_live else REST_ATTEMPT_TIMEOUT
             per_attempt_timeout = min(base_timeout, remaining - 1.0)
+            # [v0.9.13] Live chuyển model sớm (8 fail); REST 12 — không vét 76 key.
+            max_fails = LIVE_MAX_FAILS_BEFORE_SWITCH if is_live else min(REST_MAX_FAILS_BEFORE_SWITCH, n_keys)
 
             try:
-                if model in LIVE_TTS_MODELS:
-                    pcm = await asyncio.wait_for(
-                        self._call_live(text_chunk, voice, accent, model, key),
-                        timeout=per_attempt_timeout,
-                    )
+                if is_live:
+                    # [v0.9.13] Giống VDDubb: giới hạn Live WebSocket song song.
+                    async with LIVE_SEMAPHORE:
+                        pcm = await asyncio.wait_for(
+                            self._call_live(text_chunk, voice, accent, model, key),
+                            timeout=per_attempt_timeout,
+                        )
                 else:
                     pcm = await asyncio.wait_for(
                         self._call_rest(text_chunk, voice, model, key),
@@ -265,25 +275,24 @@ class GeminiTTS:
                 log.warning(f"[TTS/Pool] model={model} key=...{key[-4:]} fail (rate_limit={is_rl}): {e}")
                 last_err = e
             finally:
-                # [v0.9.11] Luôn nhả key — request song song khác được dùng key này.
                 await self._pool.release_key(ki)
 
             if fail_counter is not None:
                 fail_counter[0] += 1
             fails_on_current_model += 1
 
-            if fails_on_current_model >= max_fails_per_model:
+            if fails_on_current_model >= max_fails:
                 nxt = next_model_in_chain(model)
                 if nxt:
                     log.warning(
-                        f"[TTS/Pool] model={model} đã thử {fails_on_current_model}/{n_keys} key fail "
+                        f"[TTS/Pool] model={model} fail {fails_on_current_model} lần "
                         f"→ chuyển model kế: {nxt}"
                     )
                     current_model = nxt
                     fails_on_current_model = 0
                 else:
                     log.warning(
-                        f"[TTS/Pool] model={model} đã thử {fails_on_current_model} key, "
+                        f"[TTS/Pool] model={model} fail {fails_on_current_model} lần, "
                         f"hết chain — không còn model."
                     )
                     break

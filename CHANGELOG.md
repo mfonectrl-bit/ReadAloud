@@ -2,6 +2,21 @@
 
 ---
 
+## [0.9.13] — 2026-09-16 — Soi VDDubb: siết Live concurrent + failover sớm
+
+### Phân tích VDDubb vs ReadAloud
+- **turn_complete**: hai bên GIỐNG NHAU (break khi `server_content.turn_complete`).
+  Không phải nguyên nhân treo.
+- VDDubb có `TTS_GLOBAL_SEMAPHORE` (giới hạn Live WS song song).
+- ReadAloud parallel nhiều tin × 76 key trên Live trước khi sang REST → treo hàng loạt.
+
+### Đã sửa
+- `LIVE_SEMAPHORE` max 6 Live WebSocket cùng lúc (giống tinh thần VDDubb).
+- Live: sau **8** fail → model kế (không vét 76×15s).
+- REST: sau **12** fail → model kế.
+
+---
+
 ## [0.9.12] — 2026-09-16 — Hết bài nhạc → luôn pick bài kế (không loop 1 file)
 
 ### Bug
