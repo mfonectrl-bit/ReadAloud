@@ -15,18 +15,18 @@ log = get_logger("gemini_pool")
 
 TTS_QUOTA: Dict[str, Dict[str, float]] = {
     # Live — Unlimited RPD (AI Studio free tier dashboard)
-    "gemini-3.8-live":                               {"rpm": 9999, "interval": 0.0},
     "gemini-3.1-flash-live-preview":                 {"rpm": 9999, "interval": 0.0},
     "gemini-2.5-flash-native-audio-preview-12-2025": {"rpm": 9999, "interval": 0.0},
+    "gemini-3.8-live":                               {"rpm": 9999, "interval": 0.0},
     # REST — RPD thấp, dễ 429 quota
     "gemini-3.1-flash-tts-preview":                  {"rpm": 3,    "interval": 20.0},
     "gemini-2.5-flash-preview-tts":                  {"rpm": 3,    "interval": 20.0},
 }
 
 LIVE_TTS_MODELS: set = {
-    "gemini-3.8-live",
     "gemini-3.1-flash-live-preview",
     "gemini-2.5-flash-native-audio-preview-12-2025",
+    "gemini-3.8-live",
 }
 
 # Giới hạn Live WebSocket song song (tránh 409 / treo).
@@ -41,9 +41,9 @@ REST_MAX_FAILS_BEFORE_SWITCH = 6
 # không hợp pure TTS đọc tin.
 # Docs: ai.google.dev/gemini-api/docs/models/gemini-3.8-live
 TTS_PRIORITY: List[str] = [
-    "gemini-3.8-live",                               # Live 3.8 (ưu tiên)
     "gemini-3.1-flash-live-preview",                  # Live 3.1
     "gemini-2.5-flash-native-audio-preview-12-2025",  # Live 2.5
+    "gemini-3.8-live",                                # Live 3.8
     "gemini-3.1-flash-tts-preview",                   # REST 1
     "gemini-2.5-flash-preview-tts",                   # REST 2
 ]
