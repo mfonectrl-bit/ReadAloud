@@ -2,6 +2,20 @@
 
 ---
 
+## [0.9.21] — 2026-09-17 — Chống Live TTS đọc lặp câu
+
+### Bug
+Sau khi thêm `gemini-3.8-live` (ưu tiên đầu), một số câu trong cùng 1 tin
+bị model đọc 2 lần. Log không cho thấy cùng guid play 2 lần → không phải
+race queue/playback; là hành vi Live model tự lặp phrase.
+
+### Đã sửa
+- `core/tts.py`: siết `_LIVE_SYSTEM_INSTRUCTION_BASE` — thêm CRITICAL:
+  đọc mỗi câu/phrase đúng 1 lần, không restart/re-read bất kỳ phần nào.
+- Scope: chỉ system instruction Live. Không đổi queue, chunk, priority.
+
+---
+
 ## [0.9.20] — 2026-09-16 — Thêm gemini-3.8-live (unlimited RPD)
 
 ### Docs

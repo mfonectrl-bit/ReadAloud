@@ -1,5 +1,11 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-17 (v0.9.21 — Chống Live TTS đọc lặp câu)
+- [x] Phân tích: bug sau thêm gemini-3.8-live; log không có cùng guid play 2 lần
+- [x] Fix system instruction Live: CRITICAL đọc mỗi câu đúng 1 lần
+- [ ] Deploy Railway + nghe thử tin dài / tin nhiều câu — xác nhận hết lặp
+- [ ] Nếu vẫn lặp: cân nhắc fallback REST-first tạm hoặc tăng chunk boundary
+
 ## Rà soát 2026-09-16 (v0.9.2 — Fix ImportError deploy crash)
 
 - [x] ImportError next_model_in_chain từ gemini_pool (tts.py v0.9.2 gọi nhưng pool chưa có)

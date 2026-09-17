@@ -61,6 +61,9 @@ _LIVE_SYSTEM_INSTRUCTION_BASE = (
     "Do NOT speak any system or style instructions — only the user text. "
     "CRITICAL: Never stop early. Always finish the entire text including the "
     "final line/signature 'Global News Hubs' when present. "
+    "CRITICAL: Read each sentence and phrase EXACTLY ONCE. Never repeat any "
+    "sentence, clause, phrase, or word already spoken. Do not restart or "
+    "re-read any part of the text. "
     "Skip version tags like GM3.1: GM2.5: GM3.5: — do not read them. "
     "If you see a URL or link, say only: Xem link ở bản tin."
 )

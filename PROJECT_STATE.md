@@ -1,5 +1,11 @@
 # PROJECT STATE — News Voice Bot
 
+## [0.9.21] — 2026-09-17 — Chống Live TTS đọc lặp câu
+- Bug: sau thêm gemini-3.8-live, một số câu trong tin bị đọc 2 lần.
+- Nguyên nhân: Live model tự lặp phrase (không phải race play/queue — log không có cùng guid play 2 lần).
+- Fix: siết system instruction Live trong `core/tts.py` — CRITICAL đọc mỗi câu đúng 1 lần, không restart/re-read.
+- Scope chỉ 1 file. Chưa verify nghe thật sau deploy.
+
 ## [0.9.2] Hotfix 2026-09-16
 - Fixed ImportError: next_model_in_chain missing from gemini_pool.py
 - Added locked_model support to pick_slot / wait_and_pick
