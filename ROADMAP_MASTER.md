@@ -1,5 +1,11 @@
 # ROADMAP MASTER — News Voice Bot
 
+## Rà soát 2026-09-18 (v0.9.22 — Fix nhạc nền im sau digest)
+- [x] Phân tích log: sau "Hết bài" + digest post → im đến tin mới
+- [x] Fix `_on_stream_end_locked` (hết tin + queue trống → force music)
+- [ ] Deploy Railway + verify: sau tin cuối lô 20 / sau digest → nhạc chạy liên tục
+- [ ] Nếu vẫn im: soi thêm early-return (playback/idle) hoặc race với digest convert
+
 ## Rà soát 2026-09-17 (v0.9.21 — Chống Live TTS đọc lặp câu)
 - [x] Phân tích: bug sau thêm gemini-3.8-live; log không có cùng guid play 2 lần
 - [x] Fix system instruction Live: CRITICAL đọc mỗi câu đúng 1 lần

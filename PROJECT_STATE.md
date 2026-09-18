@@ -1,5 +1,17 @@
 # PROJECT STATE — News Voice Bot
 
+## [0.9.22] — 2026-09-18 — Fix nhạc nền im sau digest / hết tin
+- Bug: sau đăng digest 20 tin, nhạc nền im đến khi có tin mới.
+- Log: sau "Hết bài" thiếu "Hết hàng đợi" + "Đang phát file nhạc nền".
+- Nguyên nhân: nhánh hết-tin trong `_on_stream_end_locked` phụ thuộc
+  `play_next_sequential` fallback; khi digest heavy/CPU throttle/race
+  thì nhạc không start lại.
+- Fix: `core/news_engine.py` — sau `play_next_sequential()` nếu queue
+  trống và `_playing_music=False` → force `_play_background_music(force_new=True)`.
+  Áp cả nhánh except. Scope đúng 1 file.
+- Compile OK. Chưa deploy nghe thật — cần bro verify sau khi có tin cuối
+  lô + digest post xong thì nhạc phải chạy liên tục.
+
 ## [0.9.21] — 2026-09-17 — Chống Live TTS đọc lặp câu
 - Bug: sau thêm gemini-3.8-live, một số câu trong tin bị đọc 2 lần.
 - Nguyên nhân: Live model tự lặp phrase (không phải race play/queue — log không có cùng guid play 2 lần).

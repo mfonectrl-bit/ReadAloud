@@ -816,16 +816,29 @@ class NewsEngine:
             else:
                 # Hết 1 tin → tin kế KHÔNG chime (tin đã phân cách bằng
                 # "Global News Hubs"). Parallel buffer / queue.
+                # [v0.9.22] Đảm bảo nhạc nền luôn bật lại khi hết tin + queue trống
+                # (trước đây phụ thuộc play_next_sequential; khi digest heavy /
+                # CPU throttle / race state thì nhạc im đến khi có tin mới).
                 await asyncio.sleep(0.2)
                 ok = await self.play_next_sequential()
-                if not ok and (self._ready_buffer or await self.state.queue_len() > 0):
-                    log.info(f"[{self.channel_id}] Tin trước lỗi — thử tin kế.")
-                    await self.play_next_sequential()
+                if not ok:
+                    has_more = bool(self._ready_buffer) or (await self.state.queue_len() > 0)
+                    if has_more:
+                        log.info(f"[{self.channel_id}] Tin trước lỗi — thử tin kế.")
+                        await self.play_next_sequential()
+                    elif not self._playing_music:
+                        # Queue thật sự trống và nhạc chưa chạy → force start
+                        try:
+                            await self._play_background_music(force_new=True)
+                        except Exception as e:
+                            log.warning(f"[{self.channel_id}] Không bật nhạc sau hết tin: {e}")
         except Exception as e:
             log.error(f"[{self.channel_id}] Lỗi khi chuyển bài: {e}")
             try:
                 if self._ready_buffer or await self.state.queue_len() > 0:
                     await self.play_next_sequential()
+                elif not self._playing_music:
+                    await self._play_background_music(force_new=True)
             except Exception as e2:
                 log.error(f"[{self.channel_id}] Retry chuyển bài cũng lỗi: {e2}")
         finally:

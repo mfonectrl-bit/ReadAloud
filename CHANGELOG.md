@@ -2,6 +2,28 @@
 
 ---
 
+## [0.9.22] — 2026-09-18 — Fix nhạc nền im sau digest / hết tin
+
+### Bug
+Sau khi đăng bản tin audio tổng hợp (digest 20 tin), nhạc nền im bặt
+cho đến khi có tin mới. Log: sau "Hết bài" không có "Hết hàng đợi" /
+"Đang phát file nhạc nền".
+
+### Nguyên nhân
+Nhánh `_on_stream_end_locked` (hết tin, was_music=False) chỉ gọi
+`play_next_sequential()`. Khi digest heavy + CPU throttle / race state,
+fallback start nhạc bên trong `play_next_sequential` không chạy hoặc
+state `_playing_music` lệch → im.
+
+### Đã sửa
+- `core/news_engine.py` — `_on_stream_end_locked` else branch + except:
+  nếu `play_next_sequential()` trả False và queue thật sự trống và
+  `_playing_music` vẫn False → force `_play_background_music(force_new=True)`.
+- Scope: chỉ 1 file, đúng nhánh hết-tin → nhạc. Không đụng digest /
+  voice_manager / background_music.
+
+---
+
 ## [0.9.21] — 2026-09-17 — Chống Live TTS đọc lặp câu
 
 ### Bug
