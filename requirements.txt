@@ -1,5 +1,5 @@
 telethon==1.43.2
-py-tgcalls==3.0.0rc3
+py-tgcalls==3.0.0.dev2
 # Nâng từ 3.0.0.dev2 → 3.0.0rc3 để fix TypeError/AttributeError nội bộ
 # BridgedClient (safe_chat_id / int has no attribute chat_id).
 # py-tgcalls 3.0.0rc3 yêu cầu ntgcalls>=3.0.0rc2,<4.0.0
