@@ -1,5 +1,10 @@
 # PROJECT STATE — News Voice Bot
 
+## [0.9.23] — 2026-11-24 — Fix Railway build lỗi ntgcalls
+- Bug: build fail, `ntgcalls==3.0.0` không tồn tại trên PyPI.
+- Fix: `requirements.txt` pin `ntgcalls==3.0.7`. Cài thật + import OK trong venv sạch.
+- Chưa deploy Railway thật — cần bro verify build pass và bot join voice chat bình thường (ntgcalls 3.0.7 chưa test runtime).
+
 ## [0.9.22] — 2026-09-18 — Fix nhạc nền im sau digest / hết tin
 - Bug: sau đăng digest 20 tin, nhạc nền im đến khi có tin mới.
 - Log: sau "Hết bài" thiếu "Hết hàng đợi" + "Đang phát file nhạc nền".

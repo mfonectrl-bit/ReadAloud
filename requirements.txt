@@ -2,8 +2,9 @@ telethon==1.43.2
 py-tgcalls==3.0.0
 # Nâng từ 3.0.0.dev2 → 3.0.0rc3 để fix TypeError/AttributeError nội bộ
 # BridgedClient (safe_chat_id / int has no attribute chat_id).
-# py-tgcalls 3.0.0rc3 yêu cầu ntgcalls>=3.0.0rc2,<4.0.0
-ntgcalls==3.0.0
+# py-tgcalls 3.0.0 yêu cầu ntgcalls>=3.0.0,<4.0.0. ntgcalls==3.0.0 không còn trên PyPI
+# (chỉ còn 3.0.6, 3.0.7) nên pin 3.0.7.
+ntgcalls==3.0.7
 redis==5.0.4
 requests==2.32.3
 # Live API streaming TTS — xem CHANGELOG bug "delay 30s trước khi đọc".

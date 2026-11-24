@@ -2,6 +2,22 @@
 
 ---
 
+## [0.9.23] — 2026-11-24 — Fix Railway build lỗi ntgcalls==3.0.0
+
+### Bug
+Railway build fail ở bước `pip install -r requirements.txt`:
+`No matching distribution found for ntgcalls==3.0.0` (PyPI chỉ còn 3.0.6, 3.0.7 + bản beta/alpha).
+
+### Nguyên nhân
+`requirements.txt` pin cứng `ntgcalls==3.0.0`, bản này không còn trên PyPI.
+
+### Đã sửa
+- `requirements.txt`: `ntgcalls==3.0.0` → `ntgcalls==3.0.7` (py-tgcalls 3.0.0 yêu cầu `ntgcalls>=3.0.0,<4.0.0`).
+- Verify: dry-run + cài thật trong venv sạch OK; import `PyTgCalls`, `MediaStream`, `GroupCallConfig`, `GroupCallParticipant`, `ChatUpdate`, `AudioParameters` OK.
+- Scope: chỉ 1 file, không đụng code Python.
+
+---
+
 ## [0.9.22] — 2026-09-18 — Fix nhạc nền im sau digest / hết tin
 
 ### Bug
