@@ -341,6 +341,34 @@ async def _login_with_retry(start_coro_factory, label: str) -> None:
             delay = min(delay * 1.5, 60.0)
 
 
+async def _health_server(port: int) -> None:
+    """[v0.9.24] HTTP server tối thiểu cho Render Web Service (free): Render
+    bắt buộc service mở port, và chỉ giữ service thức nếu có request HTTP
+    đi vào (ping định kỳ từ cron-job.org/UptimeRobot). Trả 200 "ok" cho
+    mọi request (GET/HEAD). Chỉ dùng stdlib, không ảnh hưởng logic bot."""
+    async def _handle(reader, writer):
+        try:
+            await asyncio.wait_for(reader.read(1024), timeout=5)
+            body = b"ok"
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                b"Content-Length: 2\r\nConnection: close\r\n\r\n" + body
+            )
+            await writer.drain()
+        except Exception:
+            pass
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    server = await asyncio.start_server(_handle, "0.0.0.0", port)
+    log.info(f"[Health] HTTP server lắng nghe cổng {port}")
+    async with server:
+        await server.serve_forever()
+
+
 def _check_config() -> bool:
     missing = []
     if not config.TELEGRAM_API_ID:
@@ -400,6 +428,13 @@ async def async_main() -> None:
     cpu_watchdog_task = asyncio.create_task(_container_cpu_watchdog())
     # [v0.7.7] Watchdog RAM — xem docstring _container_memory_watchdog().
     memory_watchdog_task = asyncio.create_task(_container_memory_watchdog())
+
+    # [v0.9.24] Mở port NGAY (trước STARTUP_DELAY) để Render qua health check.
+    # Chỉ bật khi có biến PORT (Render/Railway tự set); chạy local thì bỏ qua.
+    health_task = None
+    _port = os.environ.get("PORT", "").strip()
+    if _port.isdigit():
+        health_task = asyncio.create_task(_health_server(int(_port)))
 
     # Đợi instance cũ chết hẳn (Railway gửi SIGTERM rồi mới start container mới;
     # nếu connect quá sớm → 2 IP cùng session → AuthKeyDuplicated).
